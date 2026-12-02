@@ -52,6 +52,9 @@ No full game source copy is made at any point.
 
 ## Android package
 
+`pack/android/docs.md` is the longer note: what the package is, why the resources ship inside
+it, the native-TLS target, the touch mod's mixin, and how to debug on a device.
+
 ```sh
 python pack/build-android.py --release      # pack/output/android/*.apk
 ```
@@ -69,8 +72,8 @@ the APK's assets and unpacked on the first start into the app's private folder, 
 no `--resources` is given — with the built-in mods' packages in `sunrise-native-mods/`.
 `build-android.py` strips the `.so` with the NDK's `llvm-strip` before packing it.
 
-A mod whose id ends in `-android` belongs to the Android package only: `build.py` skips it
-(`touch-android` is the one today) and `build-android.py` builds it in. `touch-android` is the
+A mod whose folder ends in `-android` or `_android` belongs to the Android package only:
+`build.py` skips it (`touch_android` is the one today) and `build-android.py` builds it in. `touch-android` is the
 phone's controls — the thumb stick, the look drag and the action buttons — as a client mod
 whose one mixin takes `WindowEvent::Touch` where the game ignores it
 (`src/mixins/window_event.rs`, applied to `runtime/window_handler`'s `window_event`).
