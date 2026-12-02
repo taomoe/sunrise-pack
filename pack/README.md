@@ -9,24 +9,24 @@ script; mod sources live in `mods/`; build inputs and outputs live in `pack/`.
 .src/                 game source, reset to the commit checked out there on every build
 mods/<id>             every mod source; all are discovered automatically
 pack/profile.toml     game source and mixin tool settings
-pack/build.py         build driver
-pack/build-android.py Android package driver
+pack/build.py         the one build driver: PC game and Android package
 pack/android/         the Android package: manifest, patched crates, crate sources
 pack/fetch.py         optional pinned source fetcher
 pack/tools/           pinned horizon-mixins tool
+pack/config/          presets shipped with the build (see "Preset config")
 pack/cache/           generated mixin inputs and minimal mixin workspace
-pack/output/          debug build output
-.release/             optimized release build output
+pack/.output/         every build output (see "Build")
 ```
 
 ## Build
 
 ```sh
 python pack/fetch.py   # optional; only fetches mods with a url
-python pack/build.py
 
-# Optimized, publishable build (release profile), written to .release/
-python pack/build.py --release
+python pack/build.py                      # PC game, debug    -> pack/.output/desktop-debug/
+python pack/build.py --release            # PC game, release  -> pack/.output/desktop-release/
+python pack/build.py --android            # Android, debug    -> pack/.output/debug.apk
+python pack/build.py --android --release  # Android, release  -> pack/.output/release.apk
 ```
 
 `build.py`:
@@ -46,7 +46,8 @@ python pack/build.py --release
    the target functions, then copies the patched functions and generated
    support modules back into `.src/`.
 6. Builds `sunrise-official` and stages builtin resources.
-7. Copies the result into `pack/output/` (or `.release/` with `--release`).
+7. Copies the result into `pack/.output/desktop-debug/` (or `desktop-release/` with
+   `--release`) and seeds `pack/config/` beside the exe.
 
 No full game source copy is made at any point.
 
@@ -56,10 +57,10 @@ No full game source copy is made at any point.
 it, the native-TLS target, the touch mod's mixin, and how to debug on a device. `pack/android/solved.md` keeps the bugs that are fixed, and why they happened.
 
 ```sh
-python pack/build-android.py --release      # pack/output/android/*.apk
+python pack/build.py --android --release    # pack/.output/release.apk
 ```
 
-The same steps as `build.py` (reset, mods, mixins), then `pack/android/android.patch` is
+The same steps as the PC build (reset, mods, mixins), then `pack/android/android.patch` is
 applied, `pack/android/crate/` lands in `.src/crates/sunrise-android`, and the game is
 built for `aarch64-linux-android` as a NativeActivity `cdylib`: no Gradle, no Java, no
 `classes.dex` (`android.app.NativeActivity` with `android.app.lib_name = sunrise_android`).
@@ -70,13 +71,20 @@ Android starts the game with no command line, so the prepared game files are shi
 the APK's assets and unpacked on the first start into the app's private folder, below
 `.local/sunrise-client/<version>` — the relative path `launch_options.rs` looks in when
 no `--resources` is given — with the built-in mods' packages in `sunrise-native-mods/`.
-`build-android.py` strips the `.so` with the NDK's `llvm-strip` before packing it.
+`--android` strips the `.so` with the NDK's `llvm-strip` before packing it.
 
 A mod whose folder ends in `-android` or `_android` belongs to the Android package only:
-`build.py` skips it (`touch_android` is the one today) and `build-android.py` builds it in. `touch-android` is the
+the PC build skips it (`touch_android` is the one today) and `--android` builds it in. `touch-android` is the
 phone's controls — the thumb stick, the look drag and the action buttons — as a client mod
 whose one mixin takes `WindowEvent::Touch` where the game ignores it
 (`src/mixins/window_event.rs`, applied to `runtime/window_handler`'s `window_event`).
+
+The mod's own settings screen (the Mods screen's Config button) holds the long-press threshold
+as a native slider setting and one button that opens the placement page, where its buttons are
+added, moved, bound to a key, resized, faded and hidden; they are saved to
+`config/touch_android.txt`. The thumb stick, the hotbar taps and the tap/long-press click
+behaviour are fixed. Android's back button is turned into Escape by `android.patch`, so it
+closes whatever screen is open.
 
 The game is built against `pack/android/aarch64-linux-android.json`, the built-in target with
 native TLS turned on, with `rust-src` installed and `-Z build-std=std` (a first build takes
@@ -85,19 +93,36 @@ longer; everything, std included, is compiled for the target). Rust's Android ta
 when the server side starts, aborting with `fatal runtime error: out of TLS keys`. The file is
 named after the built-in target on purpose: crates with
 `[target.aarch64-linux-android.dependencies]` keep resolving. Native TLS lowers to emutls here,
-so the NDK's compiler-rt archive is linked in (`-C link-arg`), which `build-android.py` finds in
-the NDK.
+so the NDK's compiler-rt archive is linked in (`-C link-arg`), which `--android` finds in the
+NDK.
 
-`--resources` selects the prepared files (default: the newest
-`.release/.minerust/.local/sunrise-client/*`); `--skip-build` repacks the APK around an
-existing `.so`; `--no-reset` keeps the source tree as it is.
+`--resources` selects the prepared files (default: the newest `sunrise-resources.json` under
+`pack/.output/*/.minerust/.local/sunrise-client/`, `.game/.minerust/...` or an older
+`pack/output/`, `.release/`); `--skip-build` repacks the APK around an existing `.so`;
+`--no-reset` keeps the source tree as it is.
+
+## Preset config
+
+`pack/config/` holds files that are laid out in the game's folder as they are:
+its tree is copied to the output directory beside `sunrise-official.exe`, and on
+Android the same tree ships in the APK and is written into `files/` on start.
+Only files that are not there yet are written, so a player's own settings, worlds
+and logs stay; a changed preset reaches a device that already has the file only
+after deleting it (or clearing the app's data).
+
+`pack/config/sunrise-graphics.txt` is the graphics preset the pack ships: the
+game's full settings file with GPU culling on (`gpuCullingMode`, plus `gpuCulling`
+and `gpuCullingWritten` kept equal to it, which is how the game tells a preset
+from later choice). Add `options.txt`, `config/...`, resource pack folders and
+whatever else the game reads to this tree the same way.
 
 ## Scripts
 
 ```sh
 ./update.sh          # fetch the latest official commit into .src/ (depth=1)
-./build-dev.sh       # debug build into pack/output/
-./build-release.sh   # optimized release build into .release/
+./build-dev.sh       # PC debug build   -> pack/.output/desktop-debug/
+./build-release.sh   # PC release build -> pack/.output/desktop-release/
+./build-android.sh   # Android APK      -> pack/.output/{debug,release}.apk
 ```
 
 ## Mod compatibility

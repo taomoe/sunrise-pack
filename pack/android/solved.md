@@ -59,3 +59,25 @@ docs.md 第 6 节。
 `touch_android ... No such file or directory`。
 
 **修法**：版本戳变成 `"{资源版本}-{native-mods.list 的 FNV64}"`，并且在解包前先清掉 `sunrise-native-mods`。
+
+### 后半截：文件集合没变，戳就没变 → 启动 abort
+
+**症状**：装上新 APK，第一步闪一下就退出（进程活 4 秒左右），logcat 里：
+
+```
+sunrise: Compiled native mods cannot be loaded:
+touch_android 0.3.0 (Client, built-in) requires its code package at
+ /data/data/<pkg>/files/sunrise-native-mods/touch_android; found touch_android 0.1.0 (Client, built-in)
+RustStdoutStderr: thread '<unnamed>' panicked at jni-0.22.4/src/vm/java_vm.rs:1349:5:
+RustStdoutStderr: assertion `left == right` failed  left: 2  right: 0
+RustStdoutStderr: fatal runtime error: thread local panicked on drop, aborting
+```
+
+**原因**：上一版栈的哈希只覆盖 `native-mods.list` 的**文件名**。mod 改内容/升版本号时文件集合完全一样，
+`"{资源版本}-{list 的 FNV64}"` 不变 → 判定 "already unpacked" → 设备上还是旧包（0.1.0），
+而可执行文件里编进去的是 0.3.0，运行时直接判死。那个 jni 断言和 abort 只是尾巴：panic 展开时
+`AttachGuard` 计数不为 0，TLS 析构里二次 panic。**重装 APK 也不会好**，得 `adb shell pm clear <pkg>`
+（或卸载重装）把 `files/` 清掉。
+
+**修法**：`pack/android/crate/src/lib.rs` 的 `stamp_bytes()` —— 哈希 `native-mods.list` **加上它列的每个文件的字节**
+（2 MB 出头，开机一遍不影响启动时间）。这样 mod 内容一改戳就变，包会重解。

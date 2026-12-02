@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the optimized, publishable client into .release/.
+# PC 优化版：pack/.output/desktop-release/。
 set -euo pipefail
 cd "$(dirname "$0")"
 python pack/build.py --release "$@"

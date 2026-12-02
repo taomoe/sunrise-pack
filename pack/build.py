@@ -1,28 +1,52 @@
 #!/usr/bin/env python3
-"""Single-tree Sunrise modpack build.
+"""Single-tree Sunrise modpack build: the PC game and the Android package.
 
 The game source in `../.src` is a disposable workspace: every build resets it to
 whatever commit is currently checked out there, copies mod sources from
-`../mods` into it, applies native mixin output back into the source tree, builds
-sunrise-official and stages builtins. Mods' own `[native].sunrise` pins are
-ignored: they are applied to the source revision that git has checked out, and
-any incompatibility is a hard error. The source checkout itself is never copied
-as a whole.
+`../mods` into it, applies native mixin output back into the source tree, and
+then builds one of two targets.
+
+    python pack/build.py                     # PC game, debug    -> pack/.output/desktop-debug/
+    python pack/build.py --release            # PC game, release  -> pack/.output/desktop-release/
+    python pack/build.py --android            # Android, debug    -> pack/.output/debug.apk
+    python pack/build.py --android --release  # Android, release  -> pack/.output/release.apk
+
+Mods' own `[native].sunrise` pins are ignored: they are applied to the source
+revision that git has checked out, and any incompatibility is a hard error. The
+source checkout itself is never copied as a whole.
+
+The Android target builds the game for `aarch64-linux-android` through
+`crates/sunrise-android`, the NativeActivity `cdylib` that
+`pack/android/android.patch` adds and `pack/android/crate/` carries. The game
+files the PC build hands out beside the exe are not shipped beside the game on a
+phone: they go into the APK's assets, and `sunrise-android` unpacks them into the
+app's private folder on the first start. No Gradle and no Java:
+`android.app.NativeActivity` is the activity, so the package is `aapt2 link` +
+the `.so` and the assets + `zipalign` + `apksigner`.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "pack"
 CACHE = PACK / "cache"
 PROFILE = PACK / "profile.toml"
+ANDROID = PACK / "android"
+# Every build output lands here, one directory or file per target and profile.
+OUTPUT = PACK / ".output"
+# The pack's presets: shipped beside the game (the exe, `files/` on Android), never over
+# a file that is already there, so a player's own settings and saves stay.
+CONFIG = PACK / "config"
 
 # Target module -> real source file. The horizon tool gets a tiny workspace with
 # copies of only these files, so it never stages the whole game source.
@@ -61,16 +85,45 @@ TARGET_FILES = {
 }
 
 # A mod folder whose name ends in one of these belongs to one package only (`touch_android` to
-# the Android one), so the PC build leaves it out and `pack/build-android.py` asks for it.
+# the Android one), so the PC build leaves it out and the Android one asks for it.
 PACKAGE_ONLY_SUFFIXES = ("-android", "_android")
+
+# The target is the phone's own, with one change: Rust's built-in Android targets turn
+# `thread_local!` into one `pthread_key_create` slot each, and bionic allows 128 of them, so a
+# game of this size aborts with "out of TLS keys" as soon as the server side starts using its
+# own. `pack/android/<TARGET>.json` is the built-in spec with native TLS enabled instead, which
+# costs a `-Z build-std` and the emutls runtime the NDK ships. It keeps the built-in target's
+# name so that crates with `[target.aarch64-linux-android.dependencies]` still resolve.
+TARGET = "aarch64-linux-android"
+TARGET_SPEC = ANDROID / f"{TARGET}.json"
+API = 26
+PACKAGE = "io.github.sunrise.minerust"
+LIB_NAME = "libsunrise_android.so"
+ASSETS = "assets/"
+RESOURCES_LIST = "resources.list"
+MODS_LIST = "native-mods.list"
+PRESETS_LIST = "presets.list"
+NEWLINE = chr(10)
+
+# Beside the game on a PC; below `.local/` of the game folder on a phone (launch_options.rs).
+GAME_FILES = "sunrise-client"
+# Where the game prepares its files on first start, newest wins: the outputs of this script, the
+# game folder kept beside the workspace, and the two places earlier builds wrote to.
+RESOURCE_ROOTS = (OUTPUT, ROOT / ".game", ROOT / ".release", PACK / "output")
+
 
 def q(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def run(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess:
     print("$", " ".join(str(c) for c in cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=cwd, text=True)
+    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True)
     if check and proc.returncode != 0:
         raise SystemExit(f"command failed with {proc.returncode}: {cmd}")
     return proc
@@ -226,6 +279,13 @@ def patch_builtin_package_files(src: Path) -> None:
             f"{path}: expected `{STAGED_BUILTIN_FILES}` to patch the staged built-in files"
         )
     path.write_text(text.replace(STAGED_BUILTIN_FILES, PATCHED_BUILTIN_FILES), encoding="utf-8")
+
+
+def patch_crates(src: Path, crates: list[tuple[str, str]]) -> None:
+    """Every patch the game's own Cargo files and staging list need for the built-in mods."""
+    patch_official_cargo(src, crates)
+    patch_client_gameplay_cargo(src, crates)
+    patch_builtin_package_files(src)
 
 
 def tool_manifest(mod: dict, src: Path, out: Path, horizon_revision: str) -> None:
@@ -423,32 +483,14 @@ def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Pa
     return sorted(found, key=lambda item: item[0])
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Build the Sunrise modpack.")
-    parser.add_argument(
-        "--release",
-        action="store_true",
-        help="build the optimized release profile and write the result to .release/",
-    )
-    args = parser.parse_args()
-
-    profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
-    src = (ROOT / profile["game"]["source"]).resolve()
-    base = source_revision(src)
-
-    release = args.release
-    cargo_profile = "release" if release else "debug"
-    cargo_args = ["--release"] if release else []
-    target = f"target/{cargo_profile}"
-
-    print(f"resetting {src} to {base}")
-    run(["git", "reset", "--hard", base], cwd=src)
-    run(["git", "clean", "-fd"], cwd=src)  # never -x: keep target/ and caches
-
+def install_mods(
+    src: Path,
+    include_package_only: bool,
+) -> tuple[list[tuple[str, str]], list[tuple[dict, Path]]]:
+    """Copy the built-in mods into `extras/mods` and make them crates of the source tree."""
     crates: list[tuple[str, str]] = []
     native_mods: list[tuple[dict, Path]] = []
-    mods = discover_mods()
-    for mod_id, crate, mod_src, source_data in mods:
+    for mod_id, crate, mod_src, source_data in discover_mods(include_package_only):
         print(f"adding {mod_id} from {mod_src}")
         mod_dir = src / "extras/mods" / mod_id
         copy_mod(mod_src, mod_dir)
@@ -458,10 +500,54 @@ def main() -> None:
         crates.append((crate, mod_id))
         if data.get("native", {}).get("mixin"):
             native_mods.append((data, mod_src))
+    return crates, native_mods
 
-    patch_official_cargo(src, crates)
-    patch_client_gameplay_cargo(src, crates)
-    patch_builtin_package_files(src)
+
+def config_files() -> list[tuple[str, Path]]:
+    """`pack/config`, by the name each file takes below the game folder."""
+    if not CONFIG.is_dir():
+        return []
+    return [
+        (path.relative_to(CONFIG).as_posix(), path)
+        for path in sorted(CONFIG.rglob("*"))
+        if path.is_file()
+    ]
+
+
+def seed_config(output: Path) -> list[str]:
+    """Lay the pack's presets out beside the game, skipping files already there."""
+    seeded = []
+    for name, path in config_files():
+        target = output / name
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        seeded.append(name)
+    return seeded
+
+
+# ---------------------------------------------------------------------------------------------
+# The PC game
+# ---------------------------------------------------------------------------------------------
+
+
+def build_desktop(args: argparse.Namespace) -> None:
+    profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
+    src = (ROOT / profile["game"]["source"]).resolve()
+    base = source_revision(src)
+
+    cargo_profile = "release" if args.release else "debug"
+    cargo_args = ["--release"] if args.release else []
+    target = f"target/{cargo_profile}"
+
+    if not args.no_reset:
+        print(f"resetting {src} to {base}")
+        run(["git", "reset", "--hard", base], cwd=src)
+        run(["git", "clean", "-fd"], cwd=src)  # never -x: keep target/ and caches
+
+    crates, native_mods = install_mods(src, include_package_only=False)
+    patch_crates(src, crates)
     apply_mixins(src, native_mods, profile, base)
 
     run(["cargo", "build", *cargo_args, "-p", "sunrise-official", "--bin", "sunrise-official"], cwd=src)
@@ -470,9 +556,10 @@ def main() -> None:
         cwd=src,
     )
 
-    output = ROOT / ".release" if release else PACK / "output"
+    output = OUTPUT / f"desktop-{cargo_profile}"
     # Never wipe the output directory: it may hold files we did not produce
-    # (e.g. a hand-placed launcher jar), so build over whatever is already there.
+    # (e.g. a hand-placed launcher jar, or the game files prepared by a first start),
+    # so build over whatever is already there.
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src / target / "sunrise-official.exe", output / "sunrise-official.exe")
     shutil.copytree(
@@ -480,12 +567,15 @@ def main() -> None:
         output / "sunrise-native-mods",
         dirs_exist_ok=True,
     )
+    seeded = seed_config(output)
+    if seeded:
+        print(f"seeded {len(seeded)} preset file(s): {', '.join(seeded)}")
     (output / "build-manifest.json").write_text(
         json.dumps(
             {
                 "base": base,
                 "profile": cargo_profile,
-                "mods": [mod_id for mod_id, _, _, _ in mods],
+                "mods": [mod_id for _, mod_id in crates],
                 "crates": [name for name, _ in crates],
                 "patched_modules": sorted(TARGET_FILES),
             },
@@ -494,6 +584,363 @@ def main() -> None:
         encoding="utf-8",
     )
     print(f"built: {output}")
+
+
+# ---------------------------------------------------------------------------------------------
+# The Android package
+# ---------------------------------------------------------------------------------------------
+
+
+def sdk_root() -> Path:
+    for name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        value = os.environ.get(name)
+        if value:
+            return Path(value)
+    return Path("C:/Android/android-sdk")
+
+
+def ndk_root() -> Path:
+    value = os.environ.get("ANDROID_NDK_HOME")
+    if value:
+        return Path(value)
+    found = sorted((sdk_root() / "ndk").glob("*"), key=lambda p: p.name)
+    if not found:
+        raise SystemExit(f"no NDK under {sdk_root() / 'ndk'}")
+    return found[-1]
+
+
+def build_tools() -> Path:
+    found = sorted((sdk_root() / "build-tools").glob("*"), key=lambda p: p.name)
+    if not found:
+        raise SystemExit(f"no build-tools under {sdk_root() / 'build-tools'}")
+    return found[-1]
+
+
+def platform_jar() -> Path:
+    found = sorted((sdk_root() / "platforms").glob("android-*"), key=lambda p: p.name)
+    if not found:
+        raise SystemExit(f"no platforms under {sdk_root() / 'platforms'}")
+    return found[-1] / "android.jar"
+
+
+def builtins_archive() -> Path:
+    """The NDK's compiler-rt, which carries the emutls runtime `#[thread_local]` lowers to."""
+    root = ndk_root() / "toolchains/llvm/prebuilt/windows-x86_64/lib/clang"
+    found = sorted(root.glob("*/lib/linux/libclang_rt.builtins-aarch64-android.a"))
+    if not found:
+        raise SystemExit(f"no compiler-rt for arm64 in {root}")
+    return found[-1]
+
+
+def toolchain_env() -> dict:
+    """The NDK's clang for `aarch64-linux-android`, as cargo and `cc` look for it."""
+    bin = ndk_root() / "toolchains/llvm/prebuilt/windows-x86_64/bin"
+    if not bin.is_dir():
+        raise SystemExit(f"no NDK toolchain at {bin}")
+    env = dict(os.environ)
+    suffix = TARGET.replace("-", "_")
+    env[f"CC_{suffix}"] = str(bin / f"aarch64-linux-android{API}-clang.cmd")
+    env[f"CXX_{suffix}"] = str(bin / f"aarch64-linux-android{API}-clang++.cmd")
+    env[f"AR_{suffix}"] = str(bin / "llvm-ar.exe")
+    env[f"RANLIB_{suffix}"] = str(bin / "llvm-ranlib.exe")
+    env[f"CARGO_TARGET_{TARGET.upper().replace('-', '_')}_LINKER"] = str(
+        bin / f"aarch64-linux-android{API}-clang.cmd"
+    )
+    env["RUSTC_BOOTSTRAP"] = "1"
+    env[f"CARGO_TARGET_{TARGET.upper().replace('-', '_')}_RUSTFLAGS"] = (
+        f"-C link-arg={builtins_archive()}"
+    )
+    return env
+
+
+def source_files(resources: Path) -> list[tuple[str, Path]]:
+    """The prepared game files, by their name below the resources folder."""
+    skipped = {"sunrise-data.bin"}
+    files: list[tuple[str, Path]] = []
+    for path in sorted(resources.rglob("*")):
+        if not path.is_file():
+            continue
+        name = path.relative_to(resources).as_posix()
+        if name in skipped or name.endswith(".log"):
+            continue
+        files.append((name, path))
+    return files
+
+
+def resources_version(files: list[tuple[str, Path]]) -> str:
+    digest = hashlib.sha256()
+    for name, path in files:
+        digest.update(name.encode())
+        digest.update(str(path.stat().st_size).encode())
+    return digest.hexdigest()[:16]
+
+
+def default_resources() -> Path:
+    """The game files the PC build prepares on its first start (newest version wins)."""
+    found: list[Path] = []
+    for root in RESOURCE_ROOTS:
+        for game in (root, *sorted(p for p in root.glob("*") if p.is_dir())):
+            folder = game / ".minerust/.local" / GAME_FILES
+            found += [
+                p for p in folder.glob("*") if (p / "sunrise-resources.json").is_file()
+            ]
+    if not found:
+        raise SystemExit(
+            "no prepared game files under "
+            + ", ".join(str(p) for p in RESOURCE_ROOTS)
+            + ": run the game once on the PC first, or pass --resources"
+        )
+    return sorted(found, key=lambda p: p.name)[-1]
+
+
+def prepare_android(src: Path, profile: dict, base: str, reset: bool) -> None:
+    """The modpack steps, plus `pack/android/android.patch` and the `sunrise-android` crate."""
+    if reset:
+        print(f"resetting {src} to {base}")
+        run(["git", "reset", "--hard", base], cwd=src)
+        run(["git", "clean", "-fd"], cwd=src)
+
+    crates, native_mods = install_mods(src, include_package_only=True)
+    patch_crates(src, crates)
+    # The port's patch goes on before the mod mixins: a mixin rewrites its target file with
+    # plain LF line endings, and `git apply` then refuses the CRLF working tree it was
+    # recorded against (the source checkout is on `core.autocrlf=true`). The mixin tool copies
+    # its targets from here, so it sees the patched functions.
+    print("applying pack/android/android.patch")
+    run(["git", "apply", "--verbose", str(ANDROID / "android.patch")], cwd=src)
+    apply_mixins(src, native_mods, profile, base)
+
+    crate = src / "crates/sunrise-android"
+    if crate.exists():
+        shutil.rmtree(crate)
+    shutil.copytree(ANDROID / "crate", crate)
+
+
+def stage_builtins(src: Path, target: Path, env: dict) -> None:
+    """The built-in mods' packages, which the game reads beside itself (`sunrise-native-mods`)."""
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    run(
+        ["cargo", "run", "-q", "-p", "xtask", "--", "stage-builtins", "client", str(target)],
+        cwd=src,
+        env=env,
+    )
+
+
+def build_so(src: Path, release: bool, resources: str, env: dict) -> Path:
+    env = dict(env)
+    env["SUNRISE_ANDROID_RESOURCES"] = resources
+    cargo = [
+        "cargo", "build",
+        "--target", str(TARGET_SPEC),
+        "-Z", "json-target-spec",
+        "-Z", "build-std=std",
+        "-p", "sunrise-android",
+    ]
+    if release:
+        cargo.append("--release")
+    else:
+        # `android-activity` starts the game on `std::thread::spawn`'s thread, whose stack is
+        # 2 MiB. An unoptimized build is far hungrier: `renderer_construction` alone asks for
+        # 272 KiB, and the call chain that reaches it goes past the guard page at the prologue's
+        # stack probe (`SIGSEGV` at `ldr xzr, [sp]`, `Cause: stack pointer is not in a rw map`).
+        # One level of optimization keeps the frames small; debug assertions and symbols stay.
+        env["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
+    run(cargo, cwd=src, env=env)
+    profile = "release" if release else "debug"
+    so = src / "target" / TARGET / profile / LIB_NAME
+    strip(so, release)
+    return so
+
+
+def strip(so: Path, release: bool) -> None:
+    """The library links with its symbols; the package needs most of them.
+
+    A debug build keeps its symbol table on purpose — no line tables, but `debuggerd` then names
+    the frames of a crash, which is the difference between a tombstone that reads and one full
+    of bare offsets.
+    """
+    strip_tool = ndk_root() / "toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe"
+    if strip_tool.is_file():
+        mode = "--strip-unneeded" if release else "--strip-debug"
+        run([str(strip_tool), mode, str(so)])
+
+
+def assemble(
+    so: Path,
+    files: list[tuple[str, Path]],
+    builtins: Path,
+    release: bool,
+) -> Path:
+    profile = "release" if release else "debug"
+    work = OUTPUT / f"apk-{profile}"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    tools = build_tools()
+    base = work / "base.apk"
+    link = [
+        str(tools / "aapt2.exe"),
+        "link",
+        "-o", str(base),
+        "--manifest", str(ANDROID / "AndroidManifest.xml"),
+        "-I", str(platform_jar()),
+        "--min-sdk-version", str(API),
+        "--target-sdk-version", "35",
+    ]
+    if not release:
+        # `run-as` then reads the game's own log and options, and a `wrap.sh` beside the library
+        # sets the renderer's debug variables (`SUNRISE_FLAT_DRAWS`, ...) without a rebuild.
+        link.append("--debug-mode")
+    run(link)
+    unsigned = work / "unsigned.apk"
+    shutil.copy2(base, unsigned)
+    packages = sorted(p for p in builtins.rglob("*") if p.is_file())
+    presets = config_files()
+    print(
+        f"packing {len(files)} game files, {len(packages)} built-in mod files and "
+        f"{len(presets)} preset files into {unsigned.name}"
+    )
+    with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_STORED) as apk:
+        apk.write(so, f"lib/arm64-v8a/{LIB_NAME}")
+        wrap = ANDROID / "wrap.sh"
+        if not release and wrap.is_file():
+            # The platform runs this before the library, for a debuggable app whose libraries are
+            # extracted: it exports the renderer's debug variables.
+            entry = zipfile.ZipInfo("lib/arm64-v8a/wrap.sh")
+            entry.create_system = 3
+            entry.external_attr = 0o100755 << 16
+            apk.writestr(entry, wrap.read_bytes())
+        apk.writestr(ASSETS + RESOURCES_LIST, NEWLINE.join(name for name, _ in files) + NEWLINE)
+        apk.writestr(
+            ASSETS + MODS_LIST,
+            NEWLINE.join(p.relative_to(builtins).as_posix() for p in packages) + NEWLINE,
+        )
+        if presets:
+            apk.writestr(
+                ASSETS + PRESETS_LIST,
+                NEWLINE.join(name for name, _ in presets) + NEWLINE,
+            )
+            for name, path in presets:
+                apk.write(path, f"{ASSETS}presets/{name}")
+        for name, path in files:
+            apk.write(path, f"assets/resources/{name}")
+        for package in packages:
+            name = package.relative_to(builtins).as_posix()
+            apk.write(package, f"assets/native-mods/{name}")
+    aligned = work / "aligned.apk"
+    run([str(tools / "zipalign.exe"), "-f", "-p", "4", str(unsigned), str(aligned)])
+    keystore = ANDROID / "debug.keystore"
+    if not keystore.is_file():
+        print("creating pack/android/debug.keystore")
+        run(
+            [
+                "keytool", "-genkeypair",
+                "-keystore", str(keystore),
+                "-storepass", "android",
+                "-keypass", "android",
+                "-alias", "sunrise",
+                "-keyalg", "RSA",
+                "-keysize", "2048",
+                "-validity", "10000",
+                "-dname", "CN=Sunrise",
+            ]
+        )
+    final = OUTPUT / f"{profile}.apk"
+    if final.exists():
+        final.unlink()
+    run(
+        [
+            str(tools / "apksigner.bat"),
+            "sign",
+            "--ks", str(keystore),
+            "--ks-pass", "pass:android",
+            "--key-pass", "pass:android",
+            "--out", str(final),
+            str(aligned),
+        ]
+    )
+    print(f"{final} ({final.stat().st_size / 1e6:.0f} MB)")
+    shutil.rmtree(work, ignore_errors=True)
+    return final
+
+
+def build_android(args: argparse.Namespace) -> None:
+    profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
+    src = (ROOT / profile["game"]["source"]).resolve()
+    base = source_revision(src)
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    env = toolchain_env()
+
+    resources = (args.resources or default_resources()).resolve()
+    files = source_files(resources)
+    version = resources_version(files)
+    print(f"game files: {resources} ({len(files)} files, version {version})")
+
+    if not args.skip_build:
+        prepare_android(src, profile, base, not args.no_reset)
+        so = build_so(src, args.release, version, env)
+    else:
+        so = src / "target" / TARGET / ("release" if args.release else "debug") / LIB_NAME
+        if not so.is_file():
+            raise SystemExit(f"no {so}: build it first")
+
+    builtins = OUTPUT / "native-mods"
+    stage_builtins(src, builtins, env)
+    final = assemble(so, files, builtins, args.release)
+    shutil.rmtree(builtins, ignore_errors=True)
+
+    (OUTPUT / f"{'release' if args.release else 'debug'}-android.json").write_text(
+        json.dumps(
+            {
+                "apk": final.name,
+                "base": base,
+                "resources": str(resources),
+                "resources_version": version,
+                "files": len(files),
+                "package": PACKAGE,
+                "abi": TARGET,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"built: {final}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Build the Sunrise modpack: the PC game, or the Android package.",
+    )
+    parser.add_argument(
+        "--android",
+        action="store_true",
+        help="build the Android package (pack/.output/release.apk, pack/.output/debug.apk)",
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help="build the optimized release profile (desktop-release, or release.apk)",
+    )
+    parser.add_argument("--no-reset", action="store_true", help="reuse the source tree as it is")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="(Android) reuse the built .so and only repack the APK",
+    )
+    parser.add_argument(
+        "--resources",
+        type=Path,
+        help="(Android) the prepared game files to ship",
+    )
+    args = parser.parse_args()
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    if args.android:
+        build_android(args)
+    else:
+        build_desktop(args)
 
 
 if __name__ == "__main__":

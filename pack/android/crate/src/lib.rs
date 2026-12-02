@@ -49,6 +49,9 @@ pub fn android_main(app: AndroidApp) {
         log::error!("unpacking the game files: {error}");
         return;
     }
+    if let Err(error) = seed_presets(app.asset_manager(), &data) {
+        log::warn!("seeding the pack's presets: {error}");
+    }
 
     sunrise_core::android::set_app(app.clone());
     sunrise_official::register();
@@ -58,6 +61,45 @@ pub fn android_main(app: AndroidApp) {
     std::process::exit(0);
 }
 
+/// The pack's presets (`pack/config`), laid out in the game folder on every start: only the
+/// files that are not there yet, so a player's own settings, worlds and logs stay.
+fn seed_presets(assets: ndk::asset::AssetManager, data: &Path) -> std::io::Result<()> {
+    let Some(list) = open_asset(&assets, "presets.list") else {
+        return Ok(());
+    };
+    let mut list = std::io::BufReader::new(list);
+    let mut line = String::new();
+    let mut seeded = Vec::new();
+    loop {
+        line.clear();
+        if std::io::BufRead::read_line(&mut list, &mut line)? == 0 {
+            break;
+        }
+        let name = line.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let path = data.join(name);
+        if path.exists() {
+            continue;
+        }
+        let Some(mut asset) = open_asset(&assets, &format!("presets/{name}")) else {
+            log::warn!("the preset {name} is missing from the assets");
+            continue;
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::File::create(&path)?;
+        std::io::copy(&mut asset, &mut file)?;
+        seeded.push(name.to_owned());
+    }
+    if !seeded.is_empty() {
+        log::info!("seeded {} preset file(s): {}", seeded.len(), seeded.join(", "));
+    }
+    Ok(())
+}
+
 fn game_files(data: &Path) -> PathBuf {
     data.join(".local")
         .join(GAME_FILES)
@@ -65,14 +107,14 @@ fn game_files(data: &Path) -> PathBuf {
 }
 
 /// The shipped files change with every build: one stamp covers both trees. The game files
-/// carry the build's version, the built-in mods their own list's hash: a rebuilt mod set
-/// unpacks again even when the prepared game files did not change.
+/// carry the build's version, the built-in mods the hash of their whole tree: a rebuilt mod
+/// unpacks again even when the prepared game files did not change and the set kept its file
+/// names.
 fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
     let stamp = data.join(".sunrise-android");
     let assets = app.asset_manager();
     let game = game_files(data);
-    let mods = read_list(&assets, "native-mods.list")?;
-    let stamp_for = format!("{VERSION}-{:016x}", hash(&mods));
+    let stamp_for = format!("{VERSION}-{:016x}", hash(&stamp_bytes(&assets)?));
     if std::fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_for.as_str())
         && game.join("sunrise-resources.json").is_file()
         && data.join("sunrise-native-mods").is_dir()
@@ -96,7 +138,7 @@ fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// FNV-1a of a name list: only a change in the set has to be noticed.
+/// FNV-1a of the bytes an unpack stamp is taken over.
 fn hash(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
@@ -106,7 +148,28 @@ fn hash(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// One `list` asset, whole, for its hash.
+/// What the unpack stamp is taken over: the mod list, then every file it names.
+///
+/// The names alone cannot notice a rebuilt mod: it keeps its file names and only its
+/// version moves, and the packages left by an earlier start then refuse to load
+/// (`Compiled native mods cannot be loaded`). The mod tree is small, so all of it is hashed.
+fn stamp_bytes(assets: &ndk::asset::AssetManager) -> std::io::Result<Vec<u8>> {
+    let list = read_list(assets, "native-mods.list")?;
+    let mut bytes = list.clone();
+    for name in String::from_utf8_lossy(&list).lines() {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut asset = open_asset(assets, &format!("native-mods/{name}"))
+            .ok_or_else(|| std::io::Error::other(format!("assets/native-mods/{name} is missing")))?;
+        bytes.push(0);
+        std::io::Read::read_to_end(&mut asset, &mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+/// One `list` asset, whole.
 fn read_list(assets: &ndk::asset::AssetManager, list: &str) -> std::io::Result<Vec<u8>> {
     let mut asset = open_asset(assets, list)
         .ok_or_else(|| std::io::Error::other(format!("no {list} in the assets")))?;

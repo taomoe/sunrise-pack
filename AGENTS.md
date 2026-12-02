@@ -1,3 +1,11 @@
 这是一个sunrise整合包mod构建工作流
 任何修改都不用跑测试 编译正常即可
 mod的mixin由./pack自动注入，不需要修改任何src下的上游代码！
+
+构建缓存（`.src/target`）要复用，不要每次清理：
+- cargo 自己按指纹增量编译，改一个 mod 只重编相关 crate；全量编 aarch64 debug 要 ~14 分钟、占 ~18 GB，清一次后面每次都要付这个钱。
+- 只有磁盘真的告急（`df -h /c` 见底）时才清，优先清可重建且便宜的：
+  - `target/debug/incremental`、`target/aarch64-linux-android/debug/incremental`（纯缓存，删了只慢一点）
+  - `target/release`、`target/aarch64-linux-android/release`（要出 release 包时会重编）
+  - `target/debug`（桌面构建产物，`pack/.output/desktop-debug` 里的 exe 不受影响）
+  - 别删 `target/aarch64-linux-android/debug/deps` 和 `target/<target>/debug/.fingerprint`：那等于全量重编。

@@ -117,12 +117,12 @@ index fe472cdb28..2135e4f415 100644
      match &mut app {
          App::Ready(game) => leave_fullscreen_after(&result, &mut game.client.settings),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
-index 9a8ee665ed..74c38635fe 100644
+index 71d18f7127..264012cd99 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
-@@ -401,10 +401,27 @@ impl crate::game::ClientGame<'_> {
-                 ),
-             );
+@@ -436,12 +436,29 @@ impl crate::game::ClientGame<'_> {
+             Instant::now(),
+         ));
      }
 +    /// A suspend came back (Android's `Resumed` while the window is still there): the native
 +    /// window behind the surface is a new one, so the surface is made again on it.
@@ -141,6 +141,8 @@ index 9a8ee665ed..74c38635fe 100644
 +        window.request_redraw();
 +    }
  }
+ 
+ #[cfg(feature = "client")]
  impl ApplicationHandler for crate::game::ClientGame<'_> {
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.client.window.0.is_some() {
@@ -148,7 +150,7 @@ index 9a8ee665ed..74c38635fe 100644
              return;
          }
          debug_keys::warm_debug_cpu();
-@@ -575,14 +592,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+@@ -572,14 +589,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
          };
          self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
          if let Some((event, modifiers)) = key {
@@ -164,7 +166,7 @@ index 9a8ee665ed..74c38635fe 100644
              );
              let raw_code = sunrise_client::keybinds::raw_key_code(event.physical_key);
              let action = match (event.state, event.repeat) {
-@@ -614,6 +630,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+@@ -612,6 +628,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
          self.exit_after_server_crash();
          self.idle(event_loop);
      }
@@ -644,3 +646,17 @@ index 305d7bc864..2f7cd942e4 100644
          let mut all_built = Vec::with_capacity(built.len() + builtins.len());
          all_built.extend_from_slice(built);
          all_built.extend_from_slice(builtins);
+diff --git a/crates/sunrise-client-gameplay/src/game/interface/key_codes.rs b/crates/sunrise-client-gameplay/src/game/interface/key_codes.rs
+index e3b51d1746..3852f93994 100644
+--- a/crates/sunrise-client-gameplay/src/game/interface/key_codes.rs
++++ b/crates/sunrise-client-gameplay/src/game/interface/key_codes.rs
+@@ -9,6 +9,9 @@ pub(in crate::game) fn follow_named_keymap(
+     use winit::keyboard::{Key, NamedKey};
+     if let Key::Named(named) = logical_key {
+         let code = match named {
++            // Android's back gesture or button closes what is open, exactly as Escape does.
++            #[cfg(target_os = "android")]
++            NamedKey::BrowserBack => KeyCode::Escape,
+             NamedKey::Escape => KeyCode::Escape,
+             NamedKey::CapsLock => KeyCode::CapsLock,
+             NamedKey::F1 => KeyCode::F1,
