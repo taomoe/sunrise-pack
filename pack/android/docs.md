@@ -62,7 +62,7 @@ python pack/build.py --android --release --skip-build --no-reset   # 只重新�
 `files/.sunrise-android` 的内容 = `"{资源版本}-{mods 内容的 FNV64}"`，两者都变才不重新解包：
 
 - 资源版本由 `--android` 按「文件名 + 大小」算 sha256 前 16 位，编译期通过 `SUNRISE_ANDROID_RESOURCES` 塞进 `.so`；
-- mods 那份用运行时哈希，**因为改 mod 不一定会改资源**（曾经因此漏解包，启动时报 `touch_android ... No such file or directory`）；哈希覆盖 `native-mods.list` **和它列的每个文件的字节**（一共 2 MB 出头，开机读一遍无所谓）。只哈希文件名不够：改了 mod 内容/版本号而文件集合没变时戳不变，旧包留在设备上，运行时报 `Compiled native mods cannot be loaded: touch_android 0.3.0 ... found touch_android 0.1.0`，随后在 jni 的释放路径上二次 panic 直接 abort——重装 APK 也救不回来，只能 `pm clear`。
+- mods 那份用运行时哈希，**因为改 mod 不一定会改资源**（曾经因此漏解包，启动时报某个 native mod 的目录不存在）；哈希覆盖 `native-mods.list` **和它列的每个文件的字节**（一共 2 MB 出头，开机读一遍无所谓）。只哈希文件名不够：改了 mod 内容/版本号而文件集合没变时戳不变，旧包留在设备上，运行时会报已编译 mod 的版本不匹配，随后在 jni 的释放路径上二次 panic 直接 abort——重装 APK 也救不回来，只能 `pm clear`。
 
 解包一次约 8–20 秒（600 MB），只在版本变化时发生。
 
@@ -123,88 +123,7 @@ fatal runtime error: out of TLS keys, aborting
 
 > 顺带记住：改这两个开关（target spec / build-std）会让**所有 crate 包括 std 重编**，别在改 UI 的循环里动它们。
 
-## 6. 触屏：`mods/touch_android`
-
-游戏完全忽略 `WindowEvent::Touch`（全代码库没有任何 Touch 分支），所以入口只有一个：winit 事件到达的地方。
-
-```
-mods/touch_android/
-  sunrise-mod.toml          id = "touch_android"（manifest 只接受 [a-z0-9_]{1,64}，不能带连字符）
-  src/lib.rs                钩子 + on_touch（给 mixin 调）+ Action 执行
-  src/controls.rs           摇杆、按钮命中、快捷栏、点击/长按状态机、HUD 绘制
-  src/config.rs             按钮配置（键、模式、位置、大小、透明度、启用）+ config/touch_android.txt
-  src/editor.rs             放置页：加/拖/改/删按钮，大小与透明度滑块，保存与取消
-  src/settings.rs           原生设置页：长按阈值（注册项 + 原生滑块）、调整虚拟控件、Done
-  src/draw.rs               圆、环、居中/截断文字
-  src/mixins/window_event.rs  mixin 注进去的函数体
-  Cargo.toml
-```
-
-按钮不再是编译期数据：每个按钮是一条配置（任意 `key.keyboard.*` 键名、`hold`/`toggle` 两种模式、屏幕比例位置、大小、透明度、是否启用），存 `config/touch_android.txt`。禁用的按钮在世界里既不画也不响应，只在放置页显示。
-
-### mixin 目标写法
-
-`window_event` 是 `impl ApplicationHandler for ClientGame<'_>` 里的**trait 方法**，不是 inherent 方法，所以 target 必须写成 `<类型 as Trait>::方法`：
-
-```toml
-target = "sunrise_client_gameplay::game::runtime::window_handler::<crate::game::ClientGame<'_> as ApplicationHandler>::window_event"
-```
-
-工具是**按源码里写的路径**匹配的：inherent 方法写 `...::sculk::ClientGame<'_>::darkness_fog` 或 `...::crate::game::ClientGame<'_>::xxx`，trait 方法才需要 `<... as Trait>`。报 `E_TARGET_NOT_FOUND` 时先确认这个。
-
-同时 `pack/build.py` 的 `TARGET_FILES` 里必须有 `sunrise_client_gameplay::game::runtime::window_handler` → 真实文件路径，工具只 stage 这些文件到迷你 workspace。
-
-mixin 的 `kind = "HEAD"` + `cancellable = true`，helper 返回 `ControlFlow<()>`：`Break` 让原函数直接返回，于是 touch 事件不会继续往下走。
-
-### 状态与锁纪律（重要）
-
-`on_touch` 在锁内只**产出 `Vec<Action>`**，解锁后才调用 host（`inject_pointer_*`、`turn_player`、`vanilla_key_mapping`…）。原因是这些注入会同步回调 mod 钩子（`movement_input_update`、`client_tick_pre`、`render_gui_post` 也抢同一把锁），在锁内调用就会自锁死。
-
-### 用到的 Mod API 面（够做一个完整触屏方案）
-
-- 菜单/UI：`inject_pointer_move(x, y)`、`inject_pointer_button(0, pressed, mods)`、`inject_key("key.keyboard.x", KeyAction, mods)`、`inject_scroll`
-- 世界内转视角：`turn_player(dx, dy)`，单位是**鼠标像素**（= 角度 / 0.15），所以触屏要乘一个增益（现在 `LOOK_GAIN = 1.8`）
-- 移动：`movement_input_update` 钩子改 `event.input.move_vector = [left, forward]`，同时补 `key_presses`
-- 按键：`host.vanilla_key_mapping("key.attack")` 拿到 handle，然后 `handle.set_down(host, bool)` / `handle.click(host)`（**不是** `host.vanilla_key_mapping_set_down`，那是 `pub(in crate::game)`）
-- HUD：`render_gui_post` 的 `event.draw`（`fill`/`quad`/`text`/`text_width`/`sprite`），坐标系是 GUI 像素
-
-### 坐标换算
-
-winit 的 `Touch.location` 是**帧缓冲像素**；Mod API 的指针、`DrawContext::size()` 都是 **GUI 像素**。
-
-```rust
-gui = host.window_size() / host.gui_scale()
-gui_point = framebuffer_point / gui_scale
-```
-
-960×540 的屏、gui_scale=2 → GUI 只有 480×270，布局要按这个尺度算（现在的按钮半径 26–42 GUI 像素，在这个分辨率下偏大且互相咬边，真机（GUI 约 600×270 或更窄）需要重新调 `layout()`）。
-
-### 现在的交互规则
-
-- 菜单（`!host.playing()`）：按下 → 指针移到触点 + 左键按下；抬起 → 左键松开。拖动超过 `TAP_SLOP` 会额外把指针移回起点。原生设置页、Mods 页、Options 都靠这条路径点按，所以原生控件可以用手指直接点。
-- 世界内（先命中者优先）：
-  - 已启用的按钮圆内 → 那个按钮（`hold` 按住期间按下键、抬起松键；`toggle` 每点一次翻转）
-  - 快捷栏 182×22 的九格里 → 抬起时 `select_hotbar_slot`
-  - 左下摇杆半径内 → 摇杆（起始点即圆心，死区 0.16，`move_vector = [-dx, -dy]`）；推到 ≥0.92 自动按住 `key.sprint`，回落 ≤0.75 松开
-  - 其它地方 → 视角拖动，每像素乘 `LOOK_GAIN`
-- 世界内点击：短短一下（< 长按阈值）→ 准星指向生物就左键攻击，否则右键使用；指头停住超过阈值 → 变成**按住左键**（持续攻击、挖方块），抬起才松开。阈值是注册设置项，Options > Mods 与模组设置页都能调。
-- 离开世界（`playing()` 变 false）时 `release_all`：松开所有按键与切换态、摇杆归零。
-
-### 模组的设置入口
-
-- `Registrar::register_config_screen`（NeoForge `IConfigScreenFactory`）：Options > Mods 里本模组的 Config 按钮打开 `src/settings.rs` 的原生页——`Slider`（注册的 `long_press_ms` 设置项）+ `Adjust virtual controls` + `Done`。
-- 按 Adjust 只置一个 `pending` 标记，等当前手指抬起后 `editor.open(config)`：放置页画在同一个原生页之上（原生控件仍挂在底下，不重建），World 里不会出现任何设置按钮。
-- 放置页底部中央的小面板：Size/Opacity 滑块、`Add`、`Key: …`（按下后按任意键完成绑定，Esc 取消捕获）、`Hold/Toggle`、`ON/OFF`、`Del`、`Save`（写文件）/`Cancel`（丢弃改动）。返回原生页后 `Done` 或 ESC/返回键关闭界面。
-
-### 加一个新按钮
-
-不用改代码：设置页点 `Adjust virtual controls` → `Add` → 点 `Key` 再按键盘上要绑的键 → 拖动按钮摆位置、用底部滑块调大小与透明度。
-
-### 只在 Android 包里编译
-
-目录名以 `-android` / `_android` 结尾的 mod 被 PC 构建默认跳过（打印 `skipping touch_android: it belongs to another package`），`--android` 用 `discover_mods(include_package_only=True)` 带上。这样 PC 包不会莫名多出一个触屏 UI。
-
-## 7. 调试与试玩
+## 6. 调试与试玩
 
 ```sh
 adb devices -l                       # 现在常有两个设备：模拟器 + 真机，所有命令都要 -s
@@ -219,9 +138,8 @@ adb -s <serial> logcat -d | grep -E "sunrise *:|RustStdoutStderr"
 - 模拟器 `emulator-5554`（MuMu，x86_64 + houdini 跑 arm64）能用，实测 Vulkan 走宿主 GPU（Adreno 640 字符串），24–39 FPS；真机型号 `houji`（arm64-v8a, SDK 36）。
 - `.tmp/android-smoke` 里留着最小 `android-activity` 冒烟工程（**不在 git 里**，`.tmp` 被忽略）：验证 winit 事件、TLS 数量、资源解包这类平台问题时非常快（编译 15 秒）。
 
-## 8. 还没做 / 已知问题
+## 7. 还没做 / 已知问题
 
-- 触屏布局没按真机分辨率调过（位置按屏幕比例存，但仍需真机手感微调）；没有双指缩放。返回键/返回手势已经等于 ESC。
 - 锁屏、旋转、进程被回收后重进：还没验证过（切后台的黑屏已经修了，见 [solved.md](solved.md)）。
 - 音频输出建立成功（`audio output default (44100 Hz, 2 channels, f32)`，`symphonia_format_ogg` 也有流），但没验过实际出声。
 - 账号：仍是离线名（`--name`）；登录、皮肤、多账号都还没做。
