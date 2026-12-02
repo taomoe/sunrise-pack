@@ -1,0 +1,11 @@
+/.src
+/.release
+/.remote
+/.tmp
+/pack/output
+/pack/cache
+__pycache__/
+*.pyc
+/launcher/.docs
+/launcher/.ref
+/launcher/.tmp

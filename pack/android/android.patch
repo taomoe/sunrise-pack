@@ -1,0 +1,525 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7907c1a6d9..6123c5efa4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -31,6 +31,7 @@ members = [
+     "crates/sunrise-parity-fixtures",
+     "crates/sunrise-internals",
+     "crates/sunrise-client-lib",
++    "crates/sunrise-android",
+     "crates/sunrise-gameplay-common",
+     "crates/sunrise-gameplay",
+     "crates/sunrise-client-gameplay",
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/event_loop.rs b/crates/sunrise-client-gameplay/src/game/runtime/event_loop.rs
+index cfec3eec3e..62e613ee25 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/event_loop.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/event_loop.rs
+@@ -40,6 +40,20 @@ impl EventLoopCtl for ActiveEventLoop {
+     }
+ }
+ 
++/// The loop the game runs in. Android's winit backend builds no loop without the activity
++/// the game was started from (`sunrise-core`'s `android`), which only `android_main` holds.
++pub(in crate::game) fn new_loop() -> Result<winit::event_loop::EventLoop<()>, winit::error::EventLoopError>
++{
++    #[cfg(target_os = "android")]
++    {
++        sunrise_core::android::event_loop()
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        winit::event_loop::EventLoop::new()
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
+index d54e913147..494780854e 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
+@@ -53,7 +53,7 @@ pub fn run_event_loop(mut game: crate::game::ClientGame<'_>) -> Result<()> {
+         }
+         return result;
+     }
+-    let result = EventLoop::new()?.run_app(&mut game);
++    let result = super::event_loop::new_loop()?.run_app(&mut game);
+     narrator::stop();
+     leave_fullscreen_after(&result, &mut game.client.settings);
+     let result = result
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs b/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
+index d0524c3c4d..3222241762 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
+@@ -47,7 +47,7 @@ pub fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<()> {
+         error: None,
+     };
+ 
+-    EventLoop::new()?.run_app(&mut app)?;
++    super::event_loop::new_loop()?.run_app(&mut app)?;
+     app.error.map_or(Ok(()), Err)
+ }
+ 
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/resource_loader.rs b/crates/sunrise-client-gameplay/src/game/runtime/resource_loader.rs
+index fe472cdb28..2135e4f415 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/resource_loader.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/resource_loader.rs
+@@ -616,7 +616,7 @@ pub fn run_loading(
+         error: None,
+     };
+     let mut app = App::Loading(Box::new(loading));
+-    let result = EventLoop::new()?.run_app(&mut app);
++    let result = super::event_loop::new_loop()?.run_app(&mut app);
+     narrator::stop();
+     match &mut app {
+         App::Ready(game) => leave_fullscreen_after(&result, &mut game.client.settings),
+diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
+index 71d18f7127..645c55a5fe 100644
+--- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
++++ b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
+@@ -572,14 +572,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+         };
+         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
+         if let Some((event, modifiers)) = key {
+-            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+             let name = match event.physical_key {
+                 PhysicalKey::Code(code) => sunrise_client::keybinds::key_name(code),
+                 PhysicalKey::Unidentified(_) => None,
+             };
+             let layout_key = sunrise_client::keybinds::layout_key_name(
+                 event.physical_key,
+-                &event.key_without_modifiers(),
++                &sunrise_client::keybinds::key_without_modifiers(&event),
+             );
+             let raw_code = sunrise_client::keybinds::raw_key_code(event.physical_key);
+             let action = match (event.state, event.repeat) {
+diff --git a/crates/sunrise-client-input/Cargo.toml b/crates/sunrise-client-input/Cargo.toml
+index d2cee1b1c4..a9a25d9c82 100644
+--- a/crates/sunrise-client-input/Cargo.toml
++++ b/crates/sunrise-client-input/Cargo.toml
+@@ -13,6 +13,9 @@ sunrise-core = { path = "../sunrise-core" }
+ winit = "0.30.13"
+ log = "0.4"
+ png = "0.18"
++
++# The system clipboard: no Android port, so the phone keeps the text in the game alone.
++[target.'cfg(not(target_os = "android"))'.dependencies]
+ arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+ 
+ [dev-dependencies]
+diff --git a/crates/sunrise-client-input/src/clipboard.rs b/crates/sunrise-client-input/src/clipboard.rs
+index e2c459bd4d..3d904c9cea 100644
+--- a/crates/sunrise-client-input/src/clipboard.rs
++++ b/crates/sunrise-client-input/src/clipboard.rs
+@@ -3,6 +3,30 @@
+ //! `isCopy`, `isPaste` and `isCut`, `StringUtil.filterText` and
+ //! `ChatFormatting.stripFormatting`.
+ 
++/// Android has no `arboard` port: this keeps the game's own copied text, the fallback the
++/// in-memory clipboard already gives every platform without a reachable system one.
++#[cfg(target_os = "android")]
++mod arboard {
++    pub struct Clipboard;
++
++    pub enum Error {
++        ContentNotAvailable,
++    }
++
++    impl Clipboard {
++        pub fn new() -> Result<Self, Error> {
++            Err(Error::ContentNotAvailable)
++        }
++        pub fn get_text(&mut self) -> Result<String, Error> {
++            Err(Error::ContentNotAvailable)
++        }
++        pub fn set_text(&mut self, _text: String) -> Result<(), Error> {
++            Err(Error::ContentNotAvailable)
++        }
++    }
++}
++
++
+ use std::cell::{RefCell, RefMut};
+ use winit::keyboard::{Key, KeyCode, PhysicalKey};
+ 
+diff --git a/crates/sunrise-client-input/src/keybinds.rs b/crates/sunrise-client-input/src/keybinds.rs
+index 1a260f0e15..aa598a8d57 100644
+--- a/crates/sunrise-client-input/src/keybinds.rs
++++ b/crates/sunrise-client-input/src/keybinds.rs
+@@ -246,7 +246,6 @@ pub use sunrise_game_data::key_display::{
+ /// Q key shows A.
+ pub fn learn_layout(event: &winit::event::KeyEvent) {
+     use winit::keyboard::{Key, PhysicalKey};
+-    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+     let PhysicalKey::Code(code) = event.physical_key else {
+         return;
+     };
+@@ -254,7 +253,7 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
+         return;
+     };
+     let learn = sunrise_game_data::key_display::learn_layout;
+-    match event.key_without_modifiers() {
++    match key_without_modifiers(event) {
+         Key::Character(text) => learn(name, &text),
+         Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
+         _ => {}
+@@ -294,19 +293,46 @@ pub fn layout_key_name(
+     }
+ }
+ 
++/// `KeyEventExtModifierSupplement::key_without_modifiers`, which winit's Android and iOS
++/// backends do not provide: their key event's key is already the layout's.
++pub fn key_without_modifiers(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
++    {
++        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
++        event.key_without_modifiers()
++    }
++    #[cfg(any(target_os = "android", target_os = "ios"))]
++    {
++        event.logical_key.clone()
++    }
++}
++
++/// The scan code of an identified key: Android and iOS report none.
++fn platform_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
++    {
++        use winit::platform::scancode::PhysicalKeyExtScancode;
++        physical.to_scancode().unwrap_or(0)
++    }
++    #[cfg(any(target_os = "android", target_os = "ios"))]
++    {
++        let _ = physical;
++        0
++    }
++}
++
+ /// A code telling physical keys apart, named or not (`InputEvent.Key.getScanCode`):
+ /// the platform scan code, or the native code winit reports for a key it
+ /// doesn't identify; 0 when there is neither. Stable within a platform only.
+ pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
+     use winit::keyboard::{NativeKeyCode, PhysicalKey};
+-    use winit::platform::scancode::PhysicalKeyExtScancode;
+     match physical {
+         PhysicalKey::Unidentified(native) => match native {
+             NativeKeyCode::Android(c) | NativeKeyCode::Xkb(c) => c,
+             NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
+             NativeKeyCode::Unidentified => 0,
+         },
+-        PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
++        PhysicalKey::Code(_) => platform_key_code(physical),
+     }
+ }
+ 
+diff --git a/crates/sunrise-core/Cargo.toml b/crates/sunrise-core/Cargo.toml
+index ac46cb05b2..589a51432d 100644
+--- a/crates/sunrise-core/Cargo.toml
++++ b/crates/sunrise-core/Cargo.toml
+@@ -23,6 +23,10 @@ serde = { version = "1", features = ["derive"] }
+ unicode_names2 = "=2.0.0"
+ crc32fast = "1.5"
+ 
++# The Android activity the game's event loops build on (src/android.rs).
++[target.'cfg(target_os = "android")'.dependencies]
++winit = "0.30.13"
++
+ [target.'cfg(any(target_arch = "aarch64", target_arch = "x86_64"))'.dependencies]
+ crc-fast = { version = "=1.10.0", default-features = false, features = ["std"] }
+ 
+diff --git a/crates/sunrise-core/src/android.rs b/crates/sunrise-core/src/android.rs
+new file mode 100644
+index 0000000000..f8570f6294
+--- /dev/null
++++ b/crates/sunrise-core/src/android.rs
+@@ -0,0 +1,32 @@
++//! The Android activity the game's event loops are built on.
++//!
++//! winit's Android backend builds no loop without the [`AndroidApp`] the system handed to
++//! `android_main`; that function runs in the game's own executable crate, so it leaves the
++//! app here for the event loops to pick up.
++
++use std::sync::OnceLock;
++use winit::platform::android::activity::AndroidApp;
++
++static APP: OnceLock<AndroidApp> = OnceLock::new();
++
++/// Keep the activity's app, callable only from `android_main`'s thread.
++pub fn set_app(app: AndroidApp) {
++    let _ = APP.set(app);
++}
++
++pub fn app() -> Option<AndroidApp> {
++    APP.get().cloned()
++}
++
++/// `EventLoop::new()` for Android: the same loop, built on the app `android_main` was given.
++pub fn event_loop() -> Result<winit::event_loop::EventLoop<()>, winit::error::EventLoopError> {
++    use winit::platform::android::EventLoopBuilderExtAndroid;
++    let mut builder = winit::event_loop::EventLoop::builder();
++    match app() {
++        Some(app) => {
++            builder.with_android_app(app);
++        }
++        None => eprintln!("Sunrise: no AndroidApp, the event loop has no window"),
++    }
++    builder.build()
++}
+diff --git a/crates/sunrise-core/src/lib.rs b/crates/sunrise-core/src/lib.rs
+index 96b044851d..6afb4c917f 100644
+--- a/crates/sunrise-core/src/lib.rs
++++ b/crates/sunrise-core/src/lib.rs
+@@ -3,6 +3,9 @@
+ //! Differential parity coverage is tracked in `docs/status.md` and `docs/parity-workflow.md`.
+ #![deny(unsafe_code)]
+ 
++#[cfg(target_os = "android")]
++pub mod android;
++
+ pub mod arm_pose;
+ pub mod biome;
+ pub mod bounding_box;
+diff --git a/crates/sunrise-dualsense/Cargo.toml b/crates/sunrise-dualsense/Cargo.toml
+index 572d567ec2..b9b7af3e14 100644
+--- a/crates/sunrise-dualsense/Cargo.toml
++++ b/crates/sunrise-dualsense/Cargo.toml
+@@ -12,7 +12,7 @@ log = "0.4"
+ # hidapi has no iOS backend and its build script stops there, so the output's two
+ # dependencies go only to the targets that have one. On iOS the crate builds without
+ # output: the Link never opens.
+-[target.'cfg(not(target_os = "ios"))'.dependencies]
++[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+ # MIT; bundles the C hidapi under its BSD licence option. hidraw on Linux (libudev, as gilrs),
+ # IOKit on macOS (opened shared, so gilrs keeps reading the pad), the HID API on Windows.
+ hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }
+diff --git a/crates/sunrise-dualsense/src/device.rs b/crates/sunrise-dualsense/src/device.rs
+index 5c60e78b7e..33458ed1a3 100644
+--- a/crates/sunrise-dualsense/src/device.rs
++++ b/crates/sunrise-dualsense/src/device.rs
+@@ -1,20 +1,20 @@
+ //! The pad over hidapi, and the thread that writes to it: writes block (a Bluetooth report can
+ //! take milliseconds), so the game only hands over what the pad should do.
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ use crate::{DEFAULT_LIGHTBAR, Output, PLAYER_1, Vibration, is_dualsense};
+ use crate::{TRIGGER_OFF, TriggerEffect};
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ use hidapi::{BusType, HidApi, HidDevice, HidResult};
+ use std::sync::Arc;
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::{AtomicU8, Ordering};
+ use std::sync::mpsc::Sender;
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ use std::sync::mpsc::{self, RecvTimeoutError};
+ use std::thread::JoinHandle;
+ use std::time::Duration;
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ use std::time::Instant;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -24,7 +24,7 @@ pub enum Transport {
+ }
+ 
+ /// An open DualSense.
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ pub struct DualSense {
+     device: HidDevice,
+     transport: Transport,
+@@ -42,7 +42,7 @@ pub fn bluetooth_allowed() -> bool {
+     cfg!(target_os = "linux") || std::env::var_os("SUNRISE_DUALSENSE_BT").is_some_and(|v| v == "1")
+ }
+ 
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ impl DualSense {
+     /// The first DualSense hidapi lists, USB before Bluetooth (as SDL); `None` when there is
+     /// none, an error when it can't be opened (Linux without access to its hidraw node).
+@@ -130,7 +130,7 @@ pub type Rumble = Vec<([u8; 2], Duration)>;
+ 
+ // On iOS no thread reads the queue (the Link never opens); the variants stay so the
+ // Link's API is the same everywhere.
+-#[cfg_attr(target_os = "ios", allow(dead_code))]
++#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
+ enum Message {
+     State(State),
+     Rumble(Rumble),
+@@ -148,7 +148,7 @@ pub struct Link {
+ 
+ impl Link {
+     /// Start the thread and look for a DualSense.
+-    #[cfg(not(target_os = "ios"))]
++    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+     pub fn start() -> Link {
+         let (tx, rx) = mpsc::channel();
+         let open = Arc::new(AtomicU8::new(0));
+@@ -166,7 +166,7 @@ impl Link {
+     }
+ 
+     /// No output on iOS: hidapi has no backend there. The Link never opens.
+-    #[cfg(target_os = "ios")]
++    #[cfg(any(target_os = "ios", target_os = "android"))]
+     pub fn start() -> Link {
+         Link {
+             tx: None,
+@@ -218,10 +218,10 @@ impl Drop for Link {
+ 
+ /// Looks for the pad this many more times, a second apart, after a scan finds nothing (its
+ /// hidraw node may appear after the controller does).
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ const SCAN_TRIES: u32 = 5;
+ 
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ struct Writer {
+     api: Option<HidApi>,
+     pad: Option<Box<dyn Handle>>,
+@@ -239,7 +239,7 @@ struct Writer {
+     next_scan: Instant,
+ }
+ 
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Lights {
+     /// Over Bluetooth, until the pad's clock says its animation is over (or this long after
+@@ -252,13 +252,13 @@ enum Lights {
+ 
+ /// The pad's sensor clock once its Bluetooth connection animation is over (SDL_hidapi_ps5.c's
+ /// `HIDAPI_DriverPS5_CheckPendingLEDReset`).
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ const ANIMATION_OVER: u32 = 10_200_000;
+ 
+ /// The sensor clock of a Bluetooth input report 0x31: its state block starts at byte 2 and
+ /// holds the clock at 27..31, little-endian (SDL's `PS5StatePacketCommon_t`, the kernel's
+ /// `dualsense_input_report`).
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ fn bluetooth_clock(report: &[u8]) -> Option<u32> {
+     match report {
+         [0x31, _, state @ ..] if state.len() >= 31 => {
+@@ -271,13 +271,13 @@ fn bluetooth_clock(report: &[u8]) -> Option<u32> {
+ /// What the writer needs from an open pad. It is a trait so the state machine can be tested
+ /// without hardware: hidapi's Windows back end can crash inside `hid_write` once the device is
+ /// gone, so every failure has to drop the handle.
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ trait Handle: Send {
+     fn write(&mut self, out: &Output) -> HidResult<()>;
+     fn read(&self, buf: &mut [u8], millis: i32) -> HidResult<usize>;
+ }
+ 
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ impl Handle for DualSense {
+     fn write(&mut self, out: &Output) -> HidResult<()> {
+         DualSense::write(self, out)
+@@ -288,7 +288,7 @@ impl Handle for DualSense {
+     }
+ }
+ 
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ impl Writer {
+     fn new(open: Arc<AtomicU8>) -> Self {
+         Writer {
+@@ -551,7 +551,7 @@ impl Writer {
+     }
+ }
+ 
+-#[cfg(all(test, not(target_os = "ios")))]
++#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
+ mod tests {
+     use super::*;
+     use std::sync::atomic::AtomicUsize;
+diff --git a/crates/sunrise-dualsense/src/lib.rs b/crates/sunrise-dualsense/src/lib.rs
+index e6ccf5447c..1972202f0e 100644
+--- a/crates/sunrise-dualsense/src/lib.rs
++++ b/crates/sunrise-dualsense/src/lib.rs
+@@ -8,9 +8,9 @@
+ //! and as report 0x31 over Bluetooth, where a sequence tag leads it and a CRC-32 (seeded with
+ //! the byte 0xA2) closes it.
+ pub mod device;
+-#[cfg(not(target_os = "ios"))]
++#[cfg(not(any(target_os = "ios", target_os = "android")))]
+ pub mod haptics;
+-#[cfg(target_os = "ios")]
++#[cfg(any(target_os = "ios", target_os = "android"))]
+ #[path = "haptics_stub.rs"]
+ pub mod haptics;
+ pub mod trigger;
+diff --git a/crates/sunrise-mod-package/src/lib.rs b/crates/sunrise-mod-package/src/lib.rs
+index e5c2212d64..a6ade35cbc 100644
+--- a/crates/sunrise-mod-package/src/lib.rs
++++ b/crates/sunrise-mod-package/src/lib.rs
+@@ -11,7 +11,12 @@ pub mod extension_tags;
+ pub mod game_identity;
+ #[cfg(all(
+     feature = "runtime-process",
+-    any(target_os = "linux", target_os = "macos", windows)
++    any(
++        target_os = "linux",
++        target_os = "macos",
++        target_os = "android",
++        windows
++    )
+ ))]
+ pub mod holder;
+ pub mod icon;
+@@ -22,7 +27,12 @@ pub mod internals;
+ pub mod library_identity;
+ #[cfg(all(
+     feature = "runtime-process",
+-    any(target_os = "linux", target_os = "macos", windows)
++    any(
++        target_os = "linux",
++        target_os = "macos",
++        target_os = "android",
++        windows
++    )
+ ))]
+ pub mod local_control;
+ #[cfg(any(feature = "prebuilt", feature = "runtime-process"))]
+diff --git a/crates/sunrise-mod-package/src/local_control/unix.rs b/crates/sunrise-mod-package/src/local_control/unix.rs
+index a24c4b6a72..e4b110b591 100644
+--- a/crates/sunrise-mod-package/src/local_control/unix.rs
++++ b/crates/sunrise-mod-package/src/local_control/unix.rs
+@@ -177,7 +177,7 @@ fn check_directory(directory: &Dir, private: bool) -> io::Result<()> {
+     Ok(())
+ }
+ fn peer(stream: &Stream) -> io::Result<()> {
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     let uid = rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw();
+     #[cfg(target_os = "macos")]
+     let uid = {
+diff --git a/crates/sunrise-mod-package/src/runtime.rs b/crates/sunrise-mod-package/src/runtime.rs
+index 305d7bc864..2f7cd942e4 100644
+--- a/crates/sunrise-mod-package/src/runtime.rs
++++ b/crates/sunrise-mod-package/src/runtime.rs
+@@ -32,7 +32,16 @@ impl Runtime {
+         built: &[BuiltMod],
+         builtins: &[BuiltMod],
+     ) -> Result<Self, RuntimeError> {
+-        let root = executable.with_file_name(NATIVE_DIR);
++        // Beside the executable on a PC; a phone's game runs in the app process, whose
++        // `/system/bin` holds nothing, so there the game folder carries the packages.
++        let beside = executable.with_file_name(NATIVE_DIR);
++        let root = if beside.is_dir() {
++            beside
++        } else {
++            std::env::current_dir()
++                .unwrap_or_else(|_| PathBuf::from("."))
++                .join(NATIVE_DIR)
++        };
+         let mut all_built = Vec::with_capacity(built.len() + builtins.len());
+         all_built.extend_from_slice(built);
+         all_built.extend_from_slice(builtins);

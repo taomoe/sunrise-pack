@@ -1,0 +1,10 @@
+[game]
+source = ".src"
+# The upstream revision is not pinned here: build.py resets, patches and builds
+# whatever commit is checked out in src. Update it with git when needed.
+# Mods are discovered automatically from every mods/<id>/sunrise-mod.toml.
+
+[mixins]
+tool = "pack/tools/horizon-mixins.exe"
+features_of = "sunrise_client_gameplay"
+cfg = ['feature="client"']

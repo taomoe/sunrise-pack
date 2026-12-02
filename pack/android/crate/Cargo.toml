@@ -1,0 +1,26 @@
+[package]
+name = "sunrise-android"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The Android build of the game: a NativeActivity cdylib around sunrise-official"
+
+[lib]
+name = "sunrise_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.14"
+libc = "0.2"
+log = "0.4"
+ndk = { version = "0.9", features = ["audio", "api-level-26"] }
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+sunrise-core = { path = "../sunrise-core" }
+sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio"] }
+sunrise-official = { path = "../sunrise-official" }
+
+[lints]
+workspace = true
