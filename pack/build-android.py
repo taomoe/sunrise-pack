@@ -141,7 +141,7 @@ def prepare(pack, reset: bool) -> None:
 
     crates = []
     native_mods = []
-    for mod_id, crate, mod_src, source_data in pack.discover_mods():
+    for mod_id, crate, mod_src, source_data in pack.discover_mods(include_package_only=True):
         print(f"adding {mod_id} from {mod_src}")
         mod_dir = src / "extras/mods" / mod_id
         pack.copy_mod(mod_src, mod_dir)

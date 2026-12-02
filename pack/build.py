@@ -55,7 +55,14 @@ TARGET_FILES = {
     "sunrise_client_gameplay::game::client_side::render_tick": (
         "crates/sunrise-client-gameplay/src/game/interface/render_tick.rs"
     ),
+    "sunrise_client_gameplay::game::runtime::window_handler": (
+        "crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs"
+    ),
 }
+
+# A mod whose id ends in this belongs to one package only (touch-android to the Android one),
+# so the PC build leaves it out and `pack/build-android.py` asks for it.
+PACKAGE_ONLY_SUFFIX = "-android"
 
 def q(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=False)
@@ -396,14 +403,20 @@ def apply_mixins(
                 f.write("\n".join(extra) + "\n")
 
 
-def discover_mods() -> list[tuple[str, str, Path, dict]]:
-    """Every directory in mods/ with a sunrise-mod.toml, sorted by mod id."""
+def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Path, dict]]:
+    """Every directory in mods/ with a sunrise-mod.toml, sorted by mod id.
+
+    Mods for one package only (`PACKAGE_ONLY_SUFFIX`) are skipped unless asked for.
+    """
     found = []
     for mod_src in sorted((ROOT / "mods").iterdir()):
         manifest = mod_src / "sunrise-mod.toml"
         if not manifest.is_file():
             continue
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        if data["id"].endswith(PACKAGE_ONLY_SUFFIX) and not include_package_only:
+            print(f"skipping {data['id']}: it belongs to another package")
+            continue
         cargo = tomllib.loads((mod_src / "Cargo.toml").read_text(encoding="utf-8"))
         crate = cargo["package"]["name"]
         found.append((data["id"], crate, mod_src, data))
