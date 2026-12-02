@@ -69,6 +69,22 @@ the APK's assets and unpacked on the first start into the app's private folder, 
 no `--resources` is given — with the built-in mods' packages in `sunrise-native-mods/`.
 `build-android.py` strips the `.so` with the NDK's `llvm-strip` before packing it.
 
+A mod whose id ends in `-android` belongs to the Android package only: `build.py` skips it
+(`touch-android` is the one today) and `build-android.py` builds it in. `touch-android` is the
+phone's controls — the thumb stick, the look drag and the action buttons — as a client mod
+whose one mixin takes `WindowEvent::Touch` where the game ignores it
+(`src/mixins/window_event.rs`, applied to `runtime/window_handler`'s `window_event`).
+
+The game is built against `pack/android/aarch64-linux-android.json`, the built-in target with
+native TLS turned on, with `rust-src` installed and `-Z build-std=std` (a first build takes
+longer; everything, std included, is compiled for the target). Rust's Android targets give every
+`thread_local!` one of bionic's 128 `pthread_key_create` slots, and a game this size runs out
+when the server side starts, aborting with `fatal runtime error: out of TLS keys`. The file is
+named after the built-in target on purpose: crates with
+`[target.aarch64-linux-android.dependencies]` keep resolving. Native TLS lowers to emutls here,
+so the NDK's compiler-rt archive is linked in (`-C link-arg`), which `build-android.py` finds in
+the NDK.
+
 `--resources` selects the prepared files (default: the newest
 `.release/.minerust/.local/sunrise-client/*`); `--skip-build` repacks the APK around an
 existing `.so`; `--no-reset` keeps the source tree as it is.

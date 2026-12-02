@@ -30,7 +30,14 @@ PACK = ROOT / "pack"
 ANDROID = PACK / "android"
 PROFILE = PACK / "profile.toml"
 
+# The target is the phone's own, with one change: Rust's built-in Android targets turn
+# `thread_local!` into one `pthread_key_create` slot each, and bionic allows 128 of them, so a
+# game of this size aborts with "out of TLS keys" as soon as the server side starts using its
+# own. `pack/android/<TARGET>.json` is the built-in spec with native TLS enabled instead, which
+# costs a `-Z build-std` and the emutls runtime the NDK ships. It keeps the built-in target's
+# name so that crates with `[target.aarch64-linux-android.dependencies]` still resolve.
 TARGET = "aarch64-linux-android"
+TARGET_SPEC = ANDROID / f"{TARGET}.json"
 API = 26
 PACKAGE = "io.github.sunrise.minerust"
 LIB_NAME = "libsunrise_android.so"
@@ -83,6 +90,15 @@ def run(cmd: list, cwd: Path | None = None, env: dict | None = None, check: bool
     return proc
 
 
+def builtins_archive() -> Path:
+    """The NDK's compiler-rt, which carries the emutls runtime `#[thread_local]` lowers to."""
+    root = ndk_root() / "toolchains/llvm/prebuilt/windows-x86_64/lib/clang"
+    found = sorted(root.glob("*/lib/linux/libclang_rt.builtins-aarch64-android.a"))
+    if not found:
+        raise SystemExit(f"no compiler-rt for arm64 in {root}")
+    return found[-1]
+
+
 def toolchain_env() -> dict:
     """The NDK's clang for `aarch64-linux-android`, as cargo and `cc` look for it."""
     bin = ndk_root() / "toolchains/llvm/prebuilt/windows-x86_64/bin"
@@ -94,8 +110,12 @@ def toolchain_env() -> dict:
     env[f"CXX_{suffix}"] = str(bin / f"aarch64-linux-android{API}-clang++.cmd")
     env[f"AR_{suffix}"] = str(bin / "llvm-ar.exe")
     env[f"RANLIB_{suffix}"] = str(bin / "llvm-ranlib.exe")
-    env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = str(
+    env[f"CARGO_TARGET_{TARGET.upper().replace('-', '_')}_LINKER"] = str(
         bin / f"aarch64-linux-android{API}-clang.cmd"
+    )
+    env["RUSTC_BOOTSTRAP"] = "1"
+    env[f"CARGO_TARGET_{TARGET.upper().replace('-', '_')}_RUSTFLAGS"] = (
+        f"-C link-arg={builtins_archive()}"
     )
     return env
 
@@ -181,7 +201,13 @@ def stage_builtins(src: Path, target: Path, env: dict) -> None:
 def build_so(src: Path, release: bool, resources: str, env: dict) -> Path:
     env = dict(env)
     env["SUNRISE_ANDROID_RESOURCES"] = resources
-    cargo = ["cargo", "build", "--target", TARGET, "-p", "sunrise-android"]
+    cargo = [
+        "cargo", "build",
+        "--target", str(TARGET_SPEC),
+        "-Z", "json-target-spec",
+        "-Z", "build-std=std",
+        "-p", "sunrise-android",
+    ]
     if release:
         cargo.append("--release")
     run(cargo, cwd=src, env=env)

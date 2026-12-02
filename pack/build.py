@@ -60,8 +60,8 @@ TARGET_FILES = {
     ),
 }
 
-# A mod whose id ends in this belongs to one package only (touch-android to the Android one),
-# so the PC build leaves it out and `pack/build-android.py` asks for it.
+# A mod folder whose name ends in this belongs to one package only (`touch-android` to the
+# Android one), so the PC build leaves it out and `pack/build-android.py` asks for it.
 PACKAGE_ONLY_SUFFIX = "-android"
 
 def q(value: object) -> str:
@@ -414,7 +414,7 @@ def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Pa
         if not manifest.is_file():
             continue
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        if data["id"].endswith(PACKAGE_ONLY_SUFFIX) and not include_package_only:
+        if mod_src.name.endswith(PACKAGE_ONLY_SUFFIX) and not include_package_only:
             print(f"skipping {data['id']}: it belongs to another package")
             continue
         cargo = tomllib.loads((mod_src / "Cargo.toml").read_text(encoding="utf-8"))

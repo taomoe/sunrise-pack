@@ -64,18 +64,24 @@ fn game_files(data: &Path) -> PathBuf {
         .join(GAME_VERSION)
 }
 
-/// The shipped files change with every build: one stamp covers both trees.
+/// The shipped files change with every build: one stamp covers both trees. The game files
+/// carry the build's version, the built-in mods their own list's hash: a rebuilt mod set
+/// unpacks again even when the prepared game files did not change.
 fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
     let stamp = data.join(".sunrise-android");
     let assets = app.asset_manager();
     let game = game_files(data);
-    if std::fs::read_to_string(&stamp).ok().as_deref() == Some(VERSION)
+    let mods = read_list(&assets, "native-mods.list")?;
+    let stamp_for = format!("{VERSION}-{:016x}", hash(&mods));
+    if std::fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_for.as_str())
         && game.join("sunrise-resources.json").is_file()
+        && data.join("sunrise-native-mods").is_dir()
     {
         log::info!("the game files are already unpacked");
         return Ok(());
     }
     log::info!("unpacking the built-in mods into {}", data.display());
+    std::fs::remove_dir_all(data.join("sunrise-native-mods")).ok();
     unpack(&assets, "native-mods.list", data)?;
     log::info!("unpacking the game files into {}", game.display());
     unpack(&assets, "resources.list", &game)?;
@@ -86,8 +92,27 @@ fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
         Ok(()) => log::info!("packed {}", packed.display()),
         Err(error) => log::warn!("packing {}: {error}", packed.display()),
     }
-    std::fs::write(&stamp, VERSION)?;
+    std::fs::write(&stamp, stamp_for)?;
     Ok(())
+}
+
+/// FNV-1a of a name list: only a change in the set has to be noticed.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// One `list` asset, whole, for its hash.
+fn read_list(assets: &ndk::asset::AssetManager, list: &str) -> std::io::Result<Vec<u8>> {
+    let mut asset = open_asset(assets, list)
+        .ok_or_else(|| std::io::Error::other(format!("no {list} in the assets")))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut asset, &mut bytes)?;
+    Ok(bytes)
 }
 
 /// Copy the assets one `list` names, `/`-separated and relative to `into`.
