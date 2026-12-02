@@ -3,6 +3,7 @@
 给以后改这个 APK 的人（或 agent）看的：现状、为什么这么写、踩过的坑、怎么迭代。
 
 目录：`pack/android/` 放打包所需的全部输入，`pack/build-android.py` 是驱动脚本。
+已经修好的问题（连同当时的弯路）记在 [solved.md](solved.md)。
 
 ---
 
@@ -65,13 +66,14 @@ python pack/build-android.py --skip-build --no-reset --release   # 只重新打�
 
 解包一次约 8–20 秒（600 MB），只在版本变化时发生。
 
-## 4. `pack/android/android.patch`：对 `.src` 的 17 处改动
+## 4. `pack/android/android.patch`：对 `.src` 的 19 处改动
 
 `build.py` 的对齐原则：`.src` 是一次性的，所有修改以补丁形式保存，每次构建 reset 后 `git apply`，打不上就构建失败（和 mixin 同哲学）。追加新改动时请**重新生成整个 patch**，不要手改。
 
 | 改动 | 原因 |
 | --- | --- |
 | `crates/sunrise-core/src/android.rs` + 三处 `EventLoop::new()` → `new_loop()` | 安卓的 EventLoop 必须 `with_android_app(app)`；`AndroidApp` 由 `android_main` 存进 `sunrise-core`。EventLoop 必须在 `android_main` 线程上创建 |
+| `sunrise-client-render` 的 `suspend_surface`/`resume_surface`，`window_handler`/`loading_screen` 的 `suspended` 与 `resumed` | 切后台再回来会黑屏：`Suspended` 时必须丢掉 surface，`Resumed` 时在新 native window 上重建（复盘见 [solved.md](solved.md)） |
 | `sunrise-client-input`：arboard 移出 android 依赖 + 剪贴板 shim | arboard 没有安卓后端 |
 | `keybinds`/`window_handler`：`key_without_modifiers`、`platform_key_code` | 安卓 winit 不提供那两个扩展 trait |
 | `sunrise-dualsense`：`cfg(ios)` 扩到 `any(ios, android)` | hidapi 无安卓后端，走"无输出"路径 |
@@ -194,7 +196,7 @@ adb -s <serial> logcat -d | grep -E "sunrise *:|RustStdoutStderr"
 ## 8. 还没做 / 已知问题
 
 - 触屏布局没按真机分辨率调过；没有滑动、长按、双指缩放；没有返回键（`Escape`）映射。
-- 后台/前台切换、锁屏、旋转、进程被回收后重进：都没验证过。winit 安卓后端会把 surface 丢掉重建，`WindowEvent::Resized` 之后渲染器会不会自动恢复也未知。
+- 锁屏、旋转、进程被回收后重进：还没验证过（切后台的黑屏已经修了，见 [solved.md](solved.md)）。
 - 音频输出建立成功（`audio output default (44100 Hz, 2 channels, f32)`，`symphonia_format_ogg` 也有流），但没验过实际出声。
 - 账号：仍是离线名（`--name`）；登录、皮肤、多账号都还没做。
 - `sunrise-heartbeat` 在模拟器上会因网络超时报错（`https://telemetry.playsunrise.net/v1/live`），无害。

@@ -36,7 +36,7 @@ index cfec3eec3e..62e613ee25 100644
  mod tests {
      use super::*;
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
-index d54e913147..494780854e 100644
+index d54e913147..ff387db79e 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/loading_screen.rs
 @@ -53,7 +53,7 @@ pub fn run_event_loop(mut game: crate::game::ClientGame<'_>) -> Result<()> {
@@ -48,6 +48,48 @@ index d54e913147..494780854e 100644
      narrator::stop();
      leave_fullscreen_after(&result, &mut game.client.settings);
      let result = result
+@@ -126,6 +126,15 @@ impl Loading {
+     }
+     pub(in crate::game::client_side) fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         if self.window.is_some() {
++            let size = self.window.as_ref().map(|w| w.inner_size());
++            if let (Some(renderer), Some(size)) = (&mut self.renderer, size)
++                && let Err(error) = renderer.resume_surface(size.width, size.height)
++            {
++                log::warn!("Sunrise renderer: the window surface did not come back ({error})");
++            }
++            if let Some(window) = &self.window {
++                window.request_redraw();
++            }
+             return;
+         }
+         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
+@@ -228,6 +237,12 @@ impl Loading {
+ 
+         self.window = Some(window);
+     }
++    /// The window system is taking the window away (Android's `Suspended`).
++    pub(in crate::game::client_side) fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
++        if let Some(renderer) = &mut self.renderer {
++            renderer.suspend_surface();
++        }
++    }
+     pub(in crate::game::client_side) fn window_event(
+         &mut self,
+         event_loop: &ActiveEventLoop,
+@@ -497,6 +512,12 @@ impl ApplicationHandler for App {
+             App::Ready(game) => game.resumed(event_loop),
+         }
+     }
++    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
++        match self {
++            App::Loading(loading) => loading.suspended(event_loop),
++            App::Ready(game) => game.suspended(event_loop),
++        }
++    }
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+         match self {
+             App::Loading(loading) => loading.window_event(event_loop, id, event),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs b/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
 index d0524c3c4d..3222241762 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/no_resources.rs
@@ -75,10 +117,38 @@ index fe472cdb28..2135e4f415 100644
      match &mut app {
          App::Ready(game) => leave_fullscreen_after(&result, &mut game.client.settings),
 diff --git a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
-index 71d18f7127..645c55a5fe 100644
+index 9a8ee665ed..74c38635fe 100644
 --- a/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
 +++ b/crates/sunrise-client-gameplay/src/game/runtime/window_handler.rs
-@@ -572,14 +572,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+@@ -401,10 +401,27 @@ impl crate::game::ClientGame<'_> {
+                 ),
+             );
+     }
++    /// A suspend came back (Android's `Resumed` while the window is still there): the native
++    /// window behind the surface is a new one, so the surface is made again on it.
++    fn resume_from_suspend(&mut self) {
++        let Some(window) = self.client.window.0.clone() else {
++            return;
++        };
++        let size = window.inner_size();
++        if let Some(renderer) = &mut self.client.renderer.0
++            && let Err(error) = renderer.resume_surface(size.width, size.height)
++        {
++            log::warn!("Sunrise renderer: the window surface did not come back ({error})");
++        }
++        self.client.resize_state = Some(self.resize_state_of(size));
++        self.common.previous = Instant::now();
++        window.request_redraw();
++    }
+ }
+ impl ApplicationHandler for crate::game::ClientGame<'_> {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         if self.client.window.0.is_some() {
++            self.resume_from_suspend();
+             return;
+         }
+         debug_keys::warm_debug_cpu();
+@@ -575,14 +592,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
          };
          self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
          if let Some((event, modifiers)) = key {
@@ -94,6 +164,20 @@ index 71d18f7127..645c55a5fe 100644
              );
              let raw_code = sunrise_client::keybinds::raw_key_code(event.physical_key);
              let action = match (event.state, event.repeat) {
+@@ -614,6 +630,13 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
+         self.exit_after_server_crash();
+         self.idle(event_loop);
+     }
++    /// The window system is taking the window away (Android's `Suspended`): the native window
++    /// behind the surface goes with it, so the surface does too.
++    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
++        if let Some(renderer) = &mut self.client.renderer.0 {
++            renderer.suspend_surface();
++        }
++    }
+     /// The application is ending. On macOS, Quit (Cmd+Q) ends it through
+     /// applicationWillTerminate without a CloseRequested; vanilla's GLFW
+     /// window turns it into a window close, so Minecraft.stop saves the world.
 diff --git a/crates/sunrise-client-input/Cargo.toml b/crates/sunrise-client-input/Cargo.toml
 index d2cee1b1c4..a9a25d9c82 100644
 --- a/crates/sunrise-client-input/Cargo.toml
@@ -213,6 +297,43 @@ index 1a260f0e15..aa598a8d57 100644
      }
  }
  
+diff --git a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
+index 6ced82d161..bbfb99b452 100644
+--- a/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
++++ b/crates/sunrise-client-render/src/gfx/surface_lifecycle.rs
+@@ -50,6 +50,32 @@ impl Renderer {
+         self.surface_recreated();
+         Ok(())
+     }
++    /// Lets the window surface go while the app is suspended: the window system destroys the
++    /// native window behind it, and a surface that outlives that one never presents again
++    /// (Android's `Suspended`).
++    pub fn suspend_surface(&mut self) {
++        if self.offscreen.is_some() {
++            return;
++        }
++        self.frame_gen.stop();
++        self.queue.wait();
++        self.surface = None;
++        self.spare_surface
++            .get_mut()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .take();
++        self.suspended = true;
++    }
++    /// Reattaches the window after [`Self::suspend_surface`], on the native window the resumed
++    /// app has now, and follows it to `width` x `height`.
++    pub fn resume_surface(&mut self, width: u32, height: u32) -> Result<()> {
++        if self.offscreen.is_none() && self.surface.is_none() {
++            self.recreate_surface()?;
++        }
++        self.suspended = false;
++        self.resize(width, height);
++        Ok(())
++    }
+     /// The world's depth, which occlusion culling's test and post effects may read.
+     pub(super) fn depth(
+         device: &wgpu::Device,
 diff --git a/crates/sunrise-core/Cargo.toml b/crates/sunrise-core/Cargo.toml
 index ac46cb05b2..589a51432d 100644
 --- a/crates/sunrise-core/Cargo.toml

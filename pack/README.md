@@ -53,7 +53,7 @@ No full game source copy is made at any point.
 ## Android package
 
 `pack/android/docs.md` is the longer note: what the package is, why the resources ship inside
-it, the native-TLS target, the touch mod's mixin, and how to debug on a device.
+it, the native-TLS target, the touch mod's mixin, and how to debug on a device. `pack/android/solved.md` keeps the bugs that are fixed, and why they happened.
 
 ```sh
 python pack/build-android.py --release      # pack/output/android/*.apk
