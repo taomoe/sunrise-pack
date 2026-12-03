@@ -224,7 +224,13 @@ def write_builtin_cargo(name: str, src: Path, dst: Path) -> None:
         if dep == "sunrise-mod-api":
             deps.append('sunrise-mod-api = { path = "../../../crates/sunrise-mod-api" }')
         elif isinstance(spec, dict) and "path" in spec:
-            deps.append(f'{dep} = {{ path = "../../../third_party/{dep}" }}')
+            inner = (src / spec["path"]).resolve()
+            try:
+                relative = inner.relative_to(src.resolve()).as_posix()
+            except ValueError:
+                deps.append(f'{dep} = {{ path = "../../../third_party/{dep}" }}')
+            else:
+                deps.append(f'{dep} = {{ path = {q(relative)} }}')
         else:
             deps.append(f"{dep} = {toml_value(spec)}")
     lines = [
@@ -498,14 +504,18 @@ def apply_mixins(
 
 
 def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Path, dict]]:
-    """Every directory in mods/ with a sunrise-mod.toml, sorted by mod id.
+    """Every directory below mods/ with a sunrise-mod.toml, sorted by mod id.
 
-    Mods for one package only (`PACKAGE_ONLY_SUFFIX`) are skipped unless asked for.
+    A mod may sit at any depth (`mods/create-sunrise/create`), and its own folder is
+    the one holding the manifest. Mods for one package only (`PACKAGE_ONLY_SUFFIX`)
+    are skipped unless asked for.
     """
+    root = ROOT / "mods"
     found = []
-    for mod_src in sorted((ROOT / "mods").iterdir()):
-        manifest = mod_src / "sunrise-mod.toml"
-        if not manifest.is_file():
+    for manifest in sorted(root.rglob("sunrise-mod.toml")):
+        mod_src = manifest.parent
+        parts = mod_src.relative_to(root).parts
+        if any(part == "target" or part.startswith(".") for part in parts):
             continue
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         if mod_src.name.endswith(PACKAGE_ONLY_SUFFIXES) and not include_package_only:
