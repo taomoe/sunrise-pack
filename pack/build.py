@@ -112,8 +112,39 @@ GAME_FILES = "sunrise-client"
 RESOURCE_ROOTS = (OUTPUT, ROOT / ".game", ROOT / ".release", PACK / "output")
 
 
+# `--low`: every step runs at below-normal priority with half the cores, so a build leaves the
+# machine usable for whatever else is running on it.
+LOW = False
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+
+
 def q(value: object) -> str:
     return json.dumps(str(value), ensure_ascii=False)
+
+
+def use_low() -> None:
+    """`--low`: a lower priority for every child, and half the cores for cargo."""
+    global LOW
+    LOW = True
+    jobs = max(1, (os.cpu_count() or 2) // 2)
+    os.environ.setdefault("CARGO_BUILD_JOBS", str(jobs))
+    os.environ.setdefault("NUM_JOBS", str(jobs))
+    os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(jobs))
+    print(f"low: below-normal priority, {jobs} job(s)")
+
+
+def nice_child() -> None:
+    """The child's own `nice`, run between fork and exec on Unix."""
+    os.nice(10)
+
+
+def spawn_options() -> dict:
+    """How every step is started: a bit lower, when `--low` asked for it."""
+    if not LOW:
+        return {}
+    if os.name == "nt":
+        return {"creationflags": BELOW_NORMAL_PRIORITY_CLASS}
+    return {"preexec_fn": nice_child}
 
 
 def run(
@@ -123,7 +154,7 @@ def run(
     check: bool = True,
 ) -> subprocess.CompletedProcess:
     print("$", " ".join(str(c) for c in cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True)
+    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, **spawn_options())
     if check and proc.returncode != 0:
         raise SystemExit(f"command failed with {proc.returncode}: {cmd}")
     return proc
@@ -935,7 +966,14 @@ def main() -> None:
         type=Path,
         help="(Android) the prepared game files to ship",
     )
+    parser.add_argument(
+        "--low",
+        action="store_true",
+        help="build at below-normal priority with half the cores, so other programs stay responsive",
+    )
     args = parser.parse_args()
+    if args.low:
+        use_low()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     if args.android:
         build_android(args)

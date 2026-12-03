@@ -27,7 +27,12 @@ python pack/build.py                      # PC game, debug    -> pack/.output/de
 python pack/build.py --release            # PC game, release  -> pack/.output/desktop-release/
 python pack/build.py --android            # Android, debug    -> pack/.output/debug.apk
 python pack/build.py --android --release  # Android, release  -> pack/.output/release.apk
+python pack/build.py --android --low      # the same, kept out of the way of other programs
 ```
+
+`--low` runs every step the build starts at below-normal process priority and
+caps cargo at half the cores, so a build leaves the machine usable; it costs
+build time and nothing else.
 
 `build.py`:
 
