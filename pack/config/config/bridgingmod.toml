@@ -1,0 +1,30 @@
+# Bridging Mod client configuration
+
+[feature]
+enable_bridging_assist = true
+min_bridge_distance = 20.00
+only_bridge_when_crouched = false
+supported_bridge_axes = "both"
+supported_bridge_axes_when_crouched = "fallback"
+delay_post_bridging = 4
+
+[vfx]
+show_crosshair = true
+show_outline = true
+show_outline_even_when_not_bridging = false
+non_bridge_respects_crouch_rules = true
+outline_color = "#000000"
+outline_alpha = 0.40
+
+[fixes]
+skip_torch_bridging = true
+enable_slab_assist = true
+enable_non_solid_replace = true
+bridging_snap_strength = 1.00
+bridging_adjacency = "corners"
+perspective_lock = "let_bridging_mod_decide"
+
+[debug]
+show_debug_highlight = true
+show_non_bridging_debug_highlight = false
+show_debug_trace = false

@@ -1,0 +1,14 @@
+# InvMove client configuration. Changes saved to this file are hot-reloaded.
+
+[keys]
+# Vanilla key mappings besides the seven movement keys that InvMove also updates
+# inside screens, for example "key.attack". The movement keys are on the InvMove config screen.
+extra = []
+
+[unrecognized_movement]
+# Screens InvMove was not told about, listed once they are opened: true lets you move.
+"paused" = true
+
+[unrecognized_background]
+# The same for the background: true hides the dark tint.
+

@@ -11,7 +11,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 包名 | `io.github.sunrise.minerust` |
+| 包名 | `top.taomoe.minerust` |
 | Activity | `android.app.NativeActivity`（`android.app.lib_name = sunrise_android`） |
 | Java 代码 | 无（`hasCode=false`），无 Gradle，无 dex |
 | 原生库 | `lib/arm64-v8a/libsunrise_android.so`（cdylib，`crates/sunrise-android`） |
@@ -128,7 +128,7 @@ fatal runtime error: out of TLS keys, aborting
 ```sh
 adb devices -l                       # 现在常有两个设备：模拟器 + 真机，所有命令都要 -s
 adb -s <serial> install -r pack/.output/release.apk
-adb -s <serial> logcat -c; adb -s <serial> shell am start -n io.github.sunrise.minerust/android.app.NativeActivity
+adb -s <serial> logcat -c; adb -s <serial> shell am start -n top.taomoe.minerust/android.app.NativeActivity
 adb -s <serial> logcat -d | grep -E "sunrise *:|RustStdoutStderr"
 ```
 

@@ -1,0 +1,14 @@
+# Better Ping Display configuration
+# Changes are hot-reloaded automatically.
+
+# Whether to color each player's ping based on their latency (green -> yellow -> red).
+auto_color_ping_text = true
+
+# Whether to also render the default Minecraft ping bars beside the ping number.
+render_ping_bars = true
+
+# Static RGB hex color used when auto_color_ping_text is false.
+ping_text_color = "#a0a0a0"
+
+# Format string for ping text. Must contain "%d", replaced by the ping value.
+ping_text_format_string = "%dms"

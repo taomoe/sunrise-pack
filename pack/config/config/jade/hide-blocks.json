@@ -1,0 +1,8 @@
+{
+  "__comment": "This is an ignore list for the target of Jade. You can add registry ids to the \"values\" list.",
+  "values": [
+    "minecraft:barrier",
+    "minecraft:light",
+    "minecraft:structure_void"
+  ]
+}

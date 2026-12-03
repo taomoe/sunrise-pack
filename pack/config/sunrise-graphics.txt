@@ -1,6 +1,6 @@
 preset:custom
 caveCulling:true
-entityCulling:off
+entityCulling:true
 entityCullingPrecheck:64
 particleCulling:off
 leafCulling:off

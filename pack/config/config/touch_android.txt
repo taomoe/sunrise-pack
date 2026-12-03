@@ -1,0 +1,6 @@
+stick x=0.1466 y=0.7672 size=0.1800 opacity=0.55
+toggle x=0.0600 y=0.0600 size=0.0450 opacity=0.55
+button key=key.keyboard.space x=0.9000 y=0.8000 size=0.0550 opacity=0.55
+button key=key.keyboard.left.shift x=0.7800 y=0.8700 size=0.0550 opacity=0.55
+button key=key.keyboard.e x=0.9519 y=0.5373 size=0.0550 opacity=0.55
+button key=key.keyboard.q x=0.9489 y=0.3334 size=0.0550 opacity=0.55
