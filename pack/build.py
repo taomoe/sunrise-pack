@@ -64,6 +64,9 @@ TARGET_FILES = {
     "sunrise_client_gameplay::game::client_side::debug_keys": (
         "crates/sunrise-client-gameplay/src/game/interface/debug_keys.rs"
     ),
+    "sunrise_client_gameplay::game::client_side::game_client": (
+        "crates/sunrise-client-gameplay/src/game/game_client.rs"
+    ),
     "sunrise_client_gameplay::game::client_side::perspective": (
         "crates/sunrise-client-gameplay/src/game/interface/perspective.rs"
     ),
