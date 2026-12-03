@@ -2,6 +2,7 @@
 任何修改都不用跑测试和编译！
 mod的mixin由./pack自动注入，不需要修改任何src下的上游代码！
 代码中不需要写任何注释
+修改代码后进行git提交，提交使用fix、feat等前缀，对mod的修改注明mod名称如feat(touch_android): xxx
 
 构建缓存（`.src/target`）要复用，不要每次清理：
 - cargo 自己按指纹增量编译，改一个 mod 只重编相关 crate；全量编 aarch64 debug 要 ~14 分钟、占 ~18 GB，清一次后面每次都要付这个钱。
