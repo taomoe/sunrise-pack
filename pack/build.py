@@ -15,6 +15,11 @@ Mods' own `[native].sunrise` pins are ignored: they are applied to the source
 revision that git has checked out, and any incompatibility is a hard error. The
 source checkout itself is never copied as a whole.
 
+The `[[jar]]` layers a mod lists (Create's own jar, for its models, textures and
+the tags its recipes name) are fetched from Modrinth into `pack/cache/jars` and
+staged where the game reads them (`jars/<sha512>.jar` beside the game, in the
+APK's assets on Android), and every built-in manifest keeps its `[[jar]]` rows.
+
 The Android target builds the game for `aarch64-linux-android` through
 `crates/sunrise-android`, the NativeActivity `cdylib` that
 `pack/android/android.patch` adds and `pack/android/crate/` carries. The game
@@ -34,6 +39,7 @@ import os
 import shutil
 import subprocess
 import tomllib
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -47,6 +53,11 @@ OUTPUT = PACK / ".output"
 # The pack's presets: shipped beside the game (the exe, `files/` on Android), never over
 # a file that is already there, so a player's own settings and saves stay.
 CONFIG = PACK / "config"
+# The original Java jars the mods' `[[jar]]` layers name, by SHA-512. Downloaded once from
+# Modrinth's CDN and kept across builds; the game reads them from `<home>/jars`.
+JAR_CACHE = CACHE / "jars"
+MODRINTH_API = "https://api.modrinth.com/v2"
+JARS_LIST = "jars.list"
 
 # Target module -> real source file. The horizon tool gets a tiny workspace with
 # copies of only these files, so it never stages the whole game source.
@@ -197,6 +208,12 @@ def write_builtin_manifest(src: Path, dst: Path) -> dict:
                 lines.append(f"{key} = {q(value)}")
     lines.append(f'side = {q(data.get("side", "client"))}')
     lines.append("builtin = true")
+    for jar in data.get("jar", []):
+        lines.append("")
+        lines.append("[[jar]]")
+        lines.append(f'id = {q(jar["id"])}')
+        lines.append(f'version = {q(jar["version"])}')
+        lines.append(f'sha512 = {q(jar["sha512"])}')
     (dst / "sunrise-mod.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return data
 
@@ -547,6 +564,89 @@ def install_mods(
     return crates, native_mods
 
 
+
+def sha512_of(path: Path) -> str:
+    digest = hashlib.sha512()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def mod_jars(include_package_only: bool = False) -> list[tuple[str, dict]]:
+    """Every `[[jar]]` layer the discovered mods list, one per hash."""
+    jars: dict[str, dict] = {}
+    for _, _, _, data in discover_mods(include_package_only):
+        for entry in data.get("jar", []):
+            jars.setdefault(entry["sha512"], entry)
+    return sorted(jars.items())
+
+
+def fetch_jar(sha512: str) -> Path:
+    """The pinned jar in `pack/cache/jars`, downloaded from Modrinth the first time.
+
+    The manifest names no URL, only the exact file's SHA-512: Modrinth's
+    `/version_files` answers with the version that holds that file.
+    """
+    dest = JAR_CACHE / f"{sha512}.jar"
+    if dest.is_file() and sha512_of(dest) == sha512:
+        return dest
+    JAR_CACHE.mkdir(parents=True, exist_ok=True)
+    print(f"resolving jar {sha512[:16]} on Modrinth")
+    url = f"{MODRINTH_API}/version_files"
+    body = json.dumps({"hashes": [sha512], "algorithm": "sha512"}).encode()
+    request = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            versions = json.loads(response.read())
+    except OSError as error:
+        raise SystemExit(
+            f"{sha512}: cannot ask Modrinth for the jar ({error}); "
+            f"put it at {dest} by hand and build again"
+        )
+    files = [
+        file
+        for version in versions.values()
+        for file in version.get("files", [])
+        if file.get("hashes", {}).get("sha512") == sha512
+        and str(file.get("url", "")).startswith("https://cdn.modrinth.com/")
+    ]
+    if not files:
+        raise SystemExit(f"{sha512}: no Modrinth version holds this jar")
+    partial = dest.with_suffix(".part")
+    print(f"downloading {files[0]['filename']} ({files[0]['url']})")
+    digest = hashlib.sha512()
+    with urllib.request.urlopen(files[0]["url"]) as response, partial.open("wb") as out:
+        for block in iter(lambda: response.read(1 << 20), b""):
+            digest.update(block)
+            out.write(block)
+    if digest.hexdigest() != sha512:
+        partial.unlink(missing_ok=True)
+        raise SystemExit(f"{files[0]['url']}: downloaded file is not {sha512}")
+    partial.replace(dest)
+    return dest
+
+
+def jar_files(include_package_only: bool = False) -> list[tuple[str, Path]]:
+    """The jars the discovered mods layer, fetched into the cache: (sha512, path)."""
+    return [(sha512, fetch_jar(sha512)) for sha512, _ in mod_jars(include_package_only)]
+
+
+def stage_jars(jars: list[tuple[str, Path]], destination: Path) -> None:
+    """Copy the jars to where the game reads them: `<home>/jars/<sha512>.jar`."""
+    if not jars:
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    for sha512, path in jars:
+        target = destination / f"{sha512}.jar"
+        if target.is_file() and sha512_of(target) == sha512:
+            continue
+        shutil.copy2(path, target)
+    print(f"staged {len(jars)} jar layer(s) in {destination}")
+
+
 def config_files() -> list[tuple[str, Path]]:
     """`pack/config`, by the name each file takes below the game folder."""
     if not CONFIG.is_dir():
@@ -611,6 +711,7 @@ def build_desktop(args: argparse.Namespace) -> None:
         output / "sunrise-native-mods",
         dirs_exist_ok=True,
     )
+    stage_jars(jar_files(include_package_only=False), output / "jars")
     seeded = seed_config(output)
     if seeded:
         print(f"seeded {len(seeded)} preset file(s): {', '.join(seeded)}")
@@ -815,6 +916,7 @@ def assemble(
     so: Path,
     files: list[tuple[str, Path]],
     builtins: Path,
+    jars: list[tuple[str, Path]],
     release: bool,
 ) -> Path:
     profile = "release" if release else "debug"
@@ -843,8 +945,8 @@ def assemble(
     packages = sorted(p for p in builtins.rglob("*") if p.is_file())
     presets = config_files()
     print(
-        f"packing {len(files)} game files, {len(packages)} built-in mod files and "
-        f"{len(presets)} preset files into {unsigned.name}"
+        f"packing {len(files)} game files, {len(packages)} built-in mod files, "
+        f"{len(jars)} jar layers and {len(presets)} preset files into {unsigned.name}"
     )
     with zipfile.ZipFile(unsigned, "a", zipfile.ZIP_STORED) as apk:
         apk.write(so, f"lib/arm64-v8a/{LIB_NAME}")
@@ -861,6 +963,10 @@ def assemble(
             ASSETS + MODS_LIST,
             NEWLINE.join(p.relative_to(builtins).as_posix() for p in packages) + NEWLINE,
         )
+        if jars:
+            apk.writestr(ASSETS + JARS_LIST, NEWLINE.join(f"{sha}.jar" for sha, _ in jars) + NEWLINE)
+            for sha512, path in jars:
+                apk.write(path, f"{ASSETS}jars/{sha512}.jar")
         if presets:
             apk.writestr(
                 ASSETS + PRESETS_LIST,
@@ -932,7 +1038,7 @@ def build_android(args: argparse.Namespace) -> None:
 
     builtins = OUTPUT / "native-mods"
     stage_builtins(src, builtins, env)
-    final = assemble(so, files, builtins, args.release)
+    final = assemble(so, files, builtins, jar_files(include_package_only=True), args.release)
     shutil.rmtree(builtins, ignore_errors=True)
 
     (OUTPUT / f"{'release' if args.release else 'debug'}-android.json").write_text(

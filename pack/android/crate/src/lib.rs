@@ -118,6 +118,7 @@ fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
     if std::fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_for.as_str())
         && game.join("sunrise-resources.json").is_file()
         && data.join("sunrise-native-mods").is_dir()
+        && open_asset(&assets, "jars.list").is_none_or(|_| data.join("home/jars").is_dir())
     {
         log::info!("the game files are already unpacked");
         return Ok(());
@@ -125,6 +126,12 @@ fn unpack_all(app: &AndroidApp, data: &Path) -> std::io::Result<()> {
     log::info!("unpacking the built-in mods into {}", data.display());
     std::fs::remove_dir_all(data.join("sunrise-native-mods")).ok();
     unpack(&assets, "native-mods.list", data)?;
+    if open_asset(&assets, "jars.list").is_some() {
+        let jars = data.join("home/jars");
+        log::info!("unpacking the jar layers into {}", jars.display());
+        std::fs::remove_dir_all(&jars).ok();
+        unpack(&assets, "jars.list", &jars)?;
+    }
     log::info!("unpacking the game files into {}", game.display());
     unpack(&assets, "resources.list", &game)?;
     // The packed file names the machine that prepared it, so this folder packs its own.
@@ -148,7 +155,8 @@ fn hash(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// What the unpack stamp is taken over: the mod list, then every file it names.
+/// What the unpack stamp is taken over: the mod list, the jars it names, then every file the
+/// mod list names.
 ///
 /// The names alone cannot notice a rebuilt mod: it keeps its file names and only its
 /// version moves, and the packages left by an earlier start then refuse to load
@@ -156,6 +164,10 @@ fn hash(bytes: &[u8]) -> u64 {
 fn stamp_bytes(assets: &ndk::asset::AssetManager) -> std::io::Result<Vec<u8>> {
     let list = read_list(assets, "native-mods.list")?;
     let mut bytes = list.clone();
+    if let Some(mut jars) = open_asset(assets, "jars.list") {
+        bytes.push(0);
+        std::io::Read::read_to_end(&mut jars, &mut bytes)?;
+    }
     for name in String::from_utf8_lossy(&list).lines() {
         let name = name.trim();
         if name.is_empty() {

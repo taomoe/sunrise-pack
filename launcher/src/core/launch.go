@@ -22,7 +22,10 @@ func NewLaunch(account Account, sessionFile string, width, height int) (Launch, 
 	if _, err := os.Stat(program); err != nil {
 		return Launch{}, fmt.Errorf("找不到游戏程序: %s", program)
 	}
-	args := []string{"--game-dir", dir, "--resources", ResourcesDir()}
+	// `--home` puts the game's own folder (logs, caches, and the `jars/` folder a mod's
+	// `[[jar]]` layers are read from) in the game folder, so the pack ships them and the
+	// player's download is self-contained instead of shared under %APPDATA%.
+	args := []string{"--game-dir", dir, "--resources", ResourcesDir(), "--home", dir}
 	if width > 0 && height > 0 {
 		args = append(args, "--width", fmt.Sprint(width), "--height", fmt.Sprint(height))
 	}
