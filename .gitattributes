@@ -1,0 +1,19 @@
+* text=auto eol=lf
+
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.jar binary
+*.apk binary
+*.smod binary
+*.keystore binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.avif binary
+*.gif binary
+*.ogg binary
+*.wav binary
+*.zip binary

@@ -1,7 +1,14 @@
 .*/
+!.github/
 __pycache__/
 *.pyc
 /launcher/.docs
 /launcher/.ref
 /launcher/.tmp
 /pack/cache
+/pack/.output
+/pack/android/debug.keystore
+/pack/config/sunrise-mods
+
+# A mod that keeps its own repository is fetched, not committed: see pack/profile.toml.
+/mods/create-sunrise/

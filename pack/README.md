@@ -124,11 +124,28 @@ whatever else the game reads to this tree the same way.
 ## Scripts
 
 ```sh
-./update.sh          # fetch the latest official commit into .src/ (depth=1)
-./build-dev.sh       # PC debug build   -> pack/.output/desktop-debug/
-./build-release.sh   # PC release build -> pack/.output/desktop-release/
-./build-android.sh   # Android APK      -> pack/.output/{debug,release}.apk
+./update.sh              # fetch the latest official commit into .src/ (depth=1)
+python pack/fetch.py     # optional: fetch mods that live in their own repository
+./build.sh               # PC debug build   -> pack/.output/desktop-debug/
+./build.sh --release     # PC release build -> pack/.output/desktop-release/
+./build.sh --android     # Android APK      -> pack/.output/{debug,release}.apk
 ```
+
+## Mods in their own repository
+
+A mod with its own `.git` is not committed here; `pack/fetch.py` clones it and
+pins the commit named in `pack/profile.toml`:
+
+```toml
+[[mods]]
+id = "create-sunrise"
+source = "mods/create-sunrise"
+url = "https://github.com/OlaHulleberg/create-sunrise"
+commit = "74097ee21a23a5cff64e304df43f05a45d2ccbb7"
+```
+
+`mods/create-sunrise/` is git-ignored, so a build without it simply has one mod
+fewer; nothing else in the build depends on it.
 
 ## Mod compatibility
 
