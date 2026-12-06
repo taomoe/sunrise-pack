@@ -42,6 +42,8 @@ build.sh              构建入口
 
 ## 构建
 
+PC 版与 Android 包的构建：
+
 ```sh
 ./update.sh             # 把上游 Sunrise 源码拉进 .src/（depth=1，可用 SUNRISE_REMOTE 覆盖）
 python pack/fetch.py    # 可选：拉取不在本仓库里的 mod 源码（见下）
@@ -55,6 +57,13 @@ python pack/fetch.py    # 可选：拉取不在本仓库里的 mod 源码（见�
 
 Android 包要把准备好游戏文件（资源）一起打进 APK，所以先在本机跑一次 PC 版游戏，
 或让启动器把游戏文件准备好；也可以用 `--resources` 指定目录。
+
+启动器（Go 1.27+，用到 `go tool mygo`，依赖由 `go.mod` 固定）：
+
+```sh
+./launcher/build.sh                    # windows/amd64 -> .release/启动器.exe
+./launcher/build.sh linux/amd64        # 其他平台
+```
 
 ## 不在本仓库里的 mod
 
