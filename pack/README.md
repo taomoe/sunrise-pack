@@ -1,13 +1,14 @@
 # Sunrise modpack build
 
 This is a single-source-tree modpack build. `.src/` is reset and rebuilt by the
-script; mod sources live in `mods/`; build inputs and outputs live in `pack/`.
+script; mod sources live in `mods/` (NOT part of this repository, see "Where mods
+come from"); build inputs and outputs live in `pack/`.
 
 ## Layout
 
 ```text
 .src/                 game source, reset to the commit checked out there on every build
-mods/<id>             every mod source; all are discovered automatically
+mods/<id>             every mod source, git-ignored and supplied locally
 pack/profile.toml     game source and mixin tool settings
 pack/build.py         the one build driver: PC game and Android package
 pack/android/         the Android package: manifest, patched crates, crate sources
@@ -131,10 +132,11 @@ python pack/fetch.py     # optional: fetch mods that live in their own repositor
 ./build.sh --android     # Android APK      -> pack/.output/{debug,release}.apk
 ```
 
-## Mods in their own repository
+## Where mods come from
 
-A mod with its own `.git` is not committed here; `pack/fetch.py` clones it and
-pins the commit named in `pack/profile.toml`:
+`mods/` is not committed: the directory is in `.gitignore`. A build reads whatever
+is there, so put the mod sources in `mods/<id>/` yourself, or let `pack/fetch.py`
+clone the ones pinned in `pack/profile.toml`:
 
 ```toml
 [[mods]]
@@ -144,8 +146,9 @@ url = "https://github.com/OlaHulleberg/create-sunrise"
 commit = "74097ee21a23a5cff64e304df43f05a45d2ccbb7"
 ```
 
-`mods/create-sunrise/` is git-ignored, so a build without it simply has one mod
-fewer; nothing else in the build depends on it.
+A mod that keeps its own repository is fetched this way; mods without a `url` are
+treated as local sources and left alone. With an empty `mods/` the build still
+works, it just has no mods. Each mod's own licence applies to its sources.
 
 ## Mod compatibility
 

@@ -3,7 +3,8 @@
 Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建流程：
 
 - `.src/` 是上游游戏源码的一次检出，每次构建前被重置到它当前的提交；
-- `mods/<id>/` 是各个 Rust 原生 mod，构建脚本自动发现，不需要注册表；
+- `mods/<id>/` 是各个 Rust 原生 mod，构建脚本自动发现，不需要注册表；mod 源码
+  **不放进本仓库**（`mods/` 已 git-ignore），本地放好或用 `pack/fetch.py` 拉取；
 - `pack/` 是构建输入与输出：`pack/build.py` 一个驱动，编出 PC 版游戏或 Android APK；
 - `launcher/` 是配套启动器（Go，我的 MyGo 框架）。
 
@@ -15,7 +16,7 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 ```text
 .src/                 Sunrise 上游源码（不提交，./update.sh 拉取）
 .game/                本机游戏目录（不提交，存放已准备的游戏文件与存档）
-mods/<id>/            每个 mod 的源码，自动发现
+mods/<id>/            每个 mod 的源码（不提交，本地提供或 fetch.py 拉取）
 pack/profile.toml     游戏源码路径与 mixin 工具设置，外部 mod 的拉取钉点
 pack/build.py         构建驱动：PC 游戏与 Android 包
 pack/fetch.py         可选：按 profile 拉取不在本仓库里的 mod 源码
@@ -46,7 +47,7 @@ PC 版与 Android 包的构建：
 
 ```sh
 ./update.sh             # 把上游 Sunrise 源码拉进 .src/（depth=1，可用 SUNRISE_REMOTE 覆盖）
-python pack/fetch.py    # 可选：拉取不在本仓库里的 mod 源码（见下）
+python pack/fetch.py    # 按 pack/profile.toml 拉取钉住的 mod 源码（本地已放可跳过）
 
 ./build.sh                      # PC debug     -> pack/.output/desktop-debug/
 ./build.sh --release            # PC release   -> pack/.output/desktop-release/
@@ -65,20 +66,27 @@ Android 包要把准备好游戏文件（资源）一起打进 APK，所以先�
 ./launcher/build.sh linux/amd64        # 其他平台
 ```
 
-## 不在本仓库里的 mod
+## mod 从哪里来
 
-带自己 `.git` 的 mod 不放进本仓库，也不随本仓库同步：
+`mods/` 不在本仓库里（已写进 `.gitignore`）。构建读的是本地 `mods/<id>/`，所以你可以
+自己把 mod 源码放进去，也可以让 `pack/fetch.py` 按 `pack/profile.toml` 的 `[[mods]]`
+克隆：
 
-- `mods/create-sunrise/`：独立的 Create 移植仓库，由 `pack/fetch.py` 按
-  `pack/profile.toml` 里 `[[mods]]` 的 `url` + `commit` 克隆并钉住提交。没有它时构建
-  只是少了这个 mod，其余 mod 照常编译。
+```toml
+[[mods]]
+id = "create-sunrise"
+source = "mods/create-sunrise"
+url = "https://github.com/OlaHulleberg/create-sunrise"
+commit = "74097ee21a23a5cff64e304df43f05a45d2ccbb7"
+```
 
-其余 mod 都是本仓库的一部分。
+没有 `url` 的条目当作本地源码跳过。`mods/` 为空时构建照样能跑，只是没有 mod。
+mod 源码适用它自己的许可。
 
 ## 许可
 
-- 构建脚本、启动器与自研 mod：MIT，见 [LICENSE](LICENSE)。
-- `mods/` 下每个 mod 保留自己的许可文件；第三方移植的来源与许可见
+- 构建脚本与启动器：MIT，见 [LICENSE](LICENSE)。
+- `mods/` 不在本仓库里，每个 mod 保留自己的许可；第三方移植的来源与许可见
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - Jade 是 CC BY-NC-SA 4.0（禁止商业使用，相同方式共享），InvMove 是 LGPL-3.0-only：
   分发整包时这些许可仍然生效。

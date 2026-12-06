@@ -10,5 +10,6 @@ __pycache__/
 /pack/android/debug.keystore
 /pack/config/sunrise-mods
 
-# A mod that keeps its own repository is fetched, not committed: see pack/profile.toml.
-/mods/create-sunrise/
+# Mod sources are not part of this repository: put them in mods/<id>/ locally, or fetch the
+# ones pinned in pack/profile.toml with `python pack/fetch.py`.
+/mods/
