@@ -31,7 +31,7 @@ winit 的文档写得很直接：*"After being Suspended on Android applications
 
 **原因**：游戏整个代码库没有处理 `WindowEvent::Touch` 的地方 —— 上游本来只考虑鼠标键盘，安卓的触摸事件到 `window_event` 就没人接了。
 
-**修法**：`mods/touch_android`（`pack/android/android.patch` 之外，属于 mod）。它用 `HEAD` mixin 钩住
+**修法**：`mods/_android/touch`（`pack/android/android.patch` 之外，属于 mod）。它用 `HEAD` mixin 钩住
 `window_handler` 的 `window_event`，把触摸翻成鼠标注入（菜单）或摇杆/按钮/转视角（世界里）。细节见
 docs.md 第 6 节。
 

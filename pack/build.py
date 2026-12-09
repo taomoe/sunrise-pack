@@ -45,8 +45,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "pack"
+GAME = ROOT / ".src"
 CACHE = PACK / "cache"
-PROFILE = PACK / "profile.toml"
 ANDROID = PACK / "android"
 # Every build output lands here, one directory or file per target and profile.
 OUTPUT = ROOT / ".output"
@@ -101,9 +101,14 @@ TARGET_FILES = {
     ),
 }
 
-# A mod folder whose name ends in one of these belongs to one package only (`touch_android` to
-# the Android one), so the PC build leaves it out and the Android one asks for it.
-PACKAGE_ONLY_SUFFIXES = ("-android", "_android")
+# A mod folder named `_android` (and everything below it) belongs to the Android package only,
+# so the PC build leaves it out and `--android` asks for it.
+ANDROID_ONLY_DIR = "_android"
+
+# Where the mixin tool lives and how it is called; the pack has no per-checkout settings.
+MIXIN_TOOL = PACK / "tools/horizon-mixins.exe"
+MIXIN_FEATURES_OF = "sunrise_client_gameplay"
+MIXIN_CFG = ('feature="client"',)
 
 # The target is the phone's own, with one change: Rust's built-in Android targets turn
 # `thread_local!` into one `pthread_key_create` slot each, and bionic allows 128 of them, so a
@@ -444,7 +449,6 @@ def module_stub(module_path: str) -> tuple[str, Path, Path]:
 def apply_mixins(
     src: Path,
     mods: list[tuple[dict, Path]],
-    profile: dict,
     revision: str,
 ) -> None:
     if not mods:
@@ -484,10 +488,10 @@ def apply_mixins(
         for row in mod["native"].get("module", []):
             support_files.add(row["file"])
 
-    cfg = profile.get("mixins", {}).get("cfg", [])
-    features_of = profile.get("mixins", {}).get("features_of")
+    cfg = MIXIN_CFG
+    features_of = MIXIN_FEATURES_OF
     cmd = [
-        str(ROOT / profile.get("mixins", {}).get("tool", "pack/tools/horizon-mixins.exe")),
+        str(MIXIN_TOOL),
         "apply",
         "--workspace", str(ws),
         "--mods", str(mixin_root),
@@ -527,8 +531,8 @@ def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Pa
     """Every directory below mods/ with a sunrise-mod.toml, sorted by mod id.
 
     A mod may sit at any depth (`mods/create-sunrise/create`), and its own folder is
-    the one holding the manifest. Mods for one package only (`PACKAGE_ONLY_SUFFIX`)
-    are skipped unless asked for.
+    the one holding the manifest. Mods below an `_android` folder are skipped unless
+    asked for: they are built into the Android package only.
     """
     root = ROOT / "mods"
     found = []
@@ -538,8 +542,8 @@ def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Pa
         if any(part == "target" or part.startswith(".") for part in parts):
             continue
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        if mod_src.name.endswith(PACKAGE_ONLY_SUFFIXES) and not include_package_only:
-            print(f"skipping {data['id']}: it belongs to another package")
+        if ANDROID_ONLY_DIR in parts and not include_package_only:
+            print(f"skipping {data['id']}: it is built into the Android package only")
             continue
         cargo = tomllib.loads((mod_src / "Cargo.toml").read_text(encoding="utf-8"))
         crate = cargo["package"]["name"]
@@ -680,8 +684,7 @@ def seed_config(output: Path) -> list[str]:
 
 
 def build_desktop(args: argparse.Namespace) -> None:
-    profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
-    src = (ROOT / profile["game"]["source"]).resolve()
+    src = GAME
     base = source_revision(src)
 
     cargo_profile = "release" if args.release else "debug"
@@ -695,7 +698,7 @@ def build_desktop(args: argparse.Namespace) -> None:
 
     crates, native_mods = install_mods(src, include_package_only=False)
     patch_crates(src, crates)
-    apply_mixins(src, native_mods, profile, base)
+    apply_mixins(src, native_mods, base)
 
     run(["cargo", "build", *cargo_args, "-p", "sunrise-official", "--bin", "sunrise-official"], cwd=src)
     run(
@@ -841,7 +844,7 @@ def default_resources() -> Path:
     return sorted(found, key=lambda p: p.name)[-1]
 
 
-def prepare_android(src: Path, profile: dict, base: str, reset: bool) -> None:
+def prepare_android(src: Path, base: str, reset: bool) -> None:
     """The modpack steps, plus `pack/android/android.patch` and the `sunrise-android` crate."""
     if reset:
         print(f"resetting {src} to {base}")
@@ -856,7 +859,7 @@ def prepare_android(src: Path, profile: dict, base: str, reset: bool) -> None:
     # its targets from here, so it sees the patched functions.
     print("applying pack/android/android.patch")
     run(["git", "apply", "--verbose", str(ANDROID / "android.patch")], cwd=src)
-    apply_mixins(src, native_mods, profile, base)
+    apply_mixins(src, native_mods, base)
 
     crate = src / "crates/sunrise-android"
     if crate.exists():
@@ -1020,8 +1023,7 @@ def assemble(
 
 
 def build_android(args: argparse.Namespace) -> None:
-    profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
-    src = (ROOT / profile["game"]["source"]).resolve()
+    src = GAME
     base = source_revision(src)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     env = toolchain_env()
@@ -1032,7 +1034,7 @@ def build_android(args: argparse.Namespace) -> None:
     print(f"game files: {resources} ({len(files)} files, version {version})")
 
     if not args.skip_build:
-        prepare_android(src, profile, base, not args.no_reset)
+        prepare_android(src, base, not args.no_reset)
         so = build_so(src, args.release, version, env)
     else:
         so = src / "target" / TARGET / ("release" if args.release else "debug") / LIB_NAME

@@ -4,7 +4,8 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 
 - `.src/` 是上游游戏源码的一次检出，每次构建前被重置到它当前的提交；
 - `mods/<id>/` 是各个 Rust 原生 mod，构建脚本自动发现，不需要注册表；mod 源码
-  **不放进本仓库**（`mods/` 已 git-ignore），本地放好或用 `pack/fetch.py` 拉取；
+  **不放在本仓库**：整合包源码是独立的 mods 仓库，克隆到 `mods/`，别人的 mod 用
+  submodule 钉住；
 - `pack/` 是构建输入与输出：`pack/build.py` 一个驱动，编出 PC 版游戏或 Android APK。
 
 所有 mod 都通过游戏的 mod SDK 构建；需要改上游函数的地方由 `pack/build.py` 调
@@ -15,10 +16,10 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 ```text
 .src/                 Sunrise 上游源码（不提交，./update.sh 拉取）
 .game/                本机游戏目录（不提交，存放已准备的游戏文件与存档）
-mods/<id>/            每个 mod 的源码（不提交，本地提供或 fetch.py 拉取）
-pack/profile.toml     游戏源码路径与 mixin 工具设置，外部 mod 的拉取钉点
+mods/                 整合包 mod 源码（独立 git 仓库，clone 到这里，不提交）
+  <id>/               两个包都会构建的 mod
+  _android/<id>/      只构建进 Android 包的 mod
 pack/build.py         构建驱动：PC 游戏与 Android 包
-pack/fetch.py         可选：按 profile 拉取不在本仓库里的 mod 源码
 pack/android/         Android 包：manifest、上游补丁、sunrise-android crate、签名
 pack/tools/           构建用的 horizon-mixins 工具
 pack/config/          随包下发的预设配置
@@ -45,7 +46,8 @@ PC 版与 Android 包的构建：
 
 ```sh
 ./update.sh             # 把上游 Sunrise 源码拉进 .src/（depth=1，可用 SUNRISE_REMOTE 覆盖）
-python pack/fetch.py    # 按 pack/profile.toml 拉取钉住的 mod 源码（本地已放可跳过）
+
+git clone --recurse-submodules <mods 仓库地址> mods   # 首次：取整合包的 mod 源码
 
 ./build.sh                      # PC debug     -> .output/desktop-debug/
 ./build.sh --release            # PC release   -> .output/desktop-release/
@@ -59,25 +61,26 @@ Android 包要把准备好游戏文件（资源）一起打进 APK，所以先�
 
 ## mod 从哪里来
 
-`mods/` 不在本仓库里（已写进 `.gitignore`）。构建读的是本地 `mods/<id>/`，所以你可以
-自己把 mod 源码放进去，也可以让 `pack/fetch.py` 按 `pack/profile.toml` 的 `[[mods]]`
-克隆：
+mod 源码不在本仓库里，而是本整合包自己的一个仓库：把它克隆到 `mods/` 就能复现构建。
 
-```toml
-[[mods]]
-id = "create-sunrise"
-source = "mods/create-sunrise"
-url = "https://github.com/OlaHulleberg/create-sunrise"
-commit = "74097ee21a23a5cff64e304df43f05a45d2ccbb7"
+```sh
+git clone --recurse-submodules <mods 仓库地址> mods
 ```
 
-没有 `url` 的条目当作本地源码跳过。`mods/` 为空时构建照样能跑，只是没有 mod。
-mod 源码适用它自己的许可。
+- `mods/<id>/`：两个目标都会构建的 mod（自己的与别人的都一样，只看目录）；
+- `mods/_android/<id>/`：只构建进 Android 包的 mod，PC 构建会跳过任何名字为
+  `_android` 的目录（`-android` 这类名字没有特殊含义）；
+- 别人的 mod 以 submodule 形式放进那个仓库，钉在某个 commit；更新后跑
+  `git submodule update --init --recursive` 就回到发布的版本。
+
+`pack/build.py` 只负责扫描 `mods/` 下任意深度的 `sunrise-mod.toml`，没有注册表也没有
+mod 列表文件。`mods/` 为空时构建也能跑，只是没有 mod。
 
 ## 许可
 
 - 构建脚本：MIT，见 [LICENSE](LICENSE)。
-- `mods/` 不在本仓库里，每个 mod 保留自己的许可。
+- mod 源码在独立的 mods 仓库里，每个 mod 保留自己的许可；别人的 mod 以 submodule
+  钉在某个 commit，许可随各自的仓库。
 - Jade 是 CC BY-NC-SA 4.0（禁止商业使用，相同方式共享），InvMove 是 LGPL-3.0-only：
   分发整包时这些许可仍然生效。
 - 本仓库不含 Minecraft 或 Sunrise 的游戏资源、也不含原版 jar；`pack/cache/jars`

@@ -1,18 +1,19 @@
 # Sunrise modpack build
 
 This is a single-source-tree modpack build. `.src/` is reset and rebuilt by the
-script; mod sources live in `mods/` (NOT part of this repository, see "Where mods
-come from"); build inputs and outputs live in `pack/`.
+script; mod sources live in `mods/`, a checkout of the pack's own repository (NOT
+part of this repository, see "Where mods come from"); build inputs and outputs
+live in `pack/` and `.output/`.
 
 ## Layout
 
 ```text
 .src/                 game source, reset to the commit checked out there on every build
-mods/<id>             every mod source, git-ignored and supplied locally
-pack/profile.toml     game source and mixin tool settings
+mods/                 the pack's mod sources: its own git repository, cloned here
+mods/<id>             a mod built into both targets
+mods/_android/<id>    a mod built into the Android package only
 pack/build.py         the one build driver: PC game and Android package
 pack/android/         the Android package: manifest, patched crates, crate sources
-pack/fetch.py         optional pinned source fetcher
 pack/tools/           pinned horizon-mixins tool
 pack/config/          presets shipped with the build (see "Preset config")
 pack/cache/           the Modrinth jar download cache; every other cache is scratch
@@ -22,7 +23,8 @@ pack/cache/           the Modrinth jar download cache; every other cache is scra
 ## Build
 
 ```sh
-python pack/fetch.py   # optional; only fetches mods with a url
+./update.sh             # src checkout (see Scripts)
+git clone --recurse-submodules <mods repository> mods   # first time only
 
 python pack/build.py                      # PC game, debug    -> .output/desktop-debug/
 python pack/build.py --release            # PC game, release  -> .output/desktop-release/
@@ -39,8 +41,8 @@ build time and nothing else.
 
 1. Reads the upstream commit from `.src/` (`git rev-parse HEAD`) and runs
    `git reset --hard <commit>` and `git clean -fd` there (not `-fdx`, so
-   `target/` and caches stay). Update the upstream version with git, not with
-   the profile; there is no separate base pin.
+   `target/` and caches stay). Update the upstream version in `.src/` with git;
+   there is no separate base pin.
 2. Discovers every `mods/<id>/sunrise-mod.toml` and copies it into
    `.src/extras/mods/<id>/`.
 3. Generates builtin manifests/Cargo entries and appends the mod entry point.
@@ -84,11 +86,11 @@ the APK's assets and unpacked on the first start into the app's private folder, 
 no `--resources` is given — with the built-in mods' packages in `sunrise-native-mods/`.
 `--android` strips the `.so` with the NDK's `llvm-strip` before packing it.
 
-A mod whose folder ends in `-android` or `_android` belongs to the Android package only:
-the PC build skips it (`touch_android` is the one today) and `--android` builds it in. `touch-android` is the
-phone's controls — the thumb stick, the look drag and the action buttons — as a client mod
-whose one mixin takes `WindowEvent::Touch` where the game ignores it
-(`src/mixins/window_event.rs`, applied to `runtime/window_handler`'s `window_event`).
+A mod directory named `_android` (anywhere below `mods/`, with everything in it)
+belongs to the Android package only: the PC build skips it and `--android` builds
+it in. No other suffix means anything, `-android` included, and a mod may sit at
+any depth below `mods/`. `touch` and `account_changer` are the two today —
+the phone's controls and its offline-name switcher.
 
 The mod's own settings screen (the Mods screen's Config button) holds the long-press threshold
 as a native slider setting and one button that opens the placement page, where its buttons are
@@ -131,7 +133,6 @@ whatever else the game reads to this tree the same way.
 
 ```sh
 ./update.sh              # fetch the latest official commit into .src/ (depth=1)
-python pack/fetch.py     # optional: fetch mods that live in their own repository
 ./build.sh               # PC debug build   -> .output/desktop-debug/
 ./build.sh --release     # PC release build -> .output/desktop-release/
 ./build.sh --android     # Android APK      -> .output/{debug,release}.apk
@@ -139,21 +140,23 @@ python pack/fetch.py     # optional: fetch mods that live in their own repositor
 
 ## Where mods come from
 
-`mods/` is not committed: the directory is in `.gitignore`. A build reads whatever
-is there, so put the mod sources in `mods/<id>/` yourself, or let `pack/fetch.py`
-clone the ones pinned in `pack/profile.toml`:
+`mods/` is not committed here: it is the pack's own repository, cloned into
+`mods/` because `pack/build.py` scans whatever is there.
 
-```toml
-[[mods]]
-id = "create-sunrise"
-source = "mods/create-sunrise"
-url = "https://github.com/OlaHulleberg/create-sunrise"
-commit = "74097ee21a23a5cff64e304df43f05a45d2ccbb7"
+```sh
+git clone --recurse-submodules <mods repository> mods
 ```
 
-A mod that keeps its own repository is fetched this way; mods without a `url` are
-treated as local sources and left alone. With an empty `mods/` the build still
-works, it just has no mods. Each mod's own licence applies to its sources.
+- `mods/<id>/` holds a mod built into both targets;
+- `mods/_android/<id>/` holds a mod built into the Android package only;
+- third-party mods are git submodules of that repository, each pinned at a
+  commit, so the repository records exactly which upstream version a pack
+  release was built with. `git submodule update --init --recursive` brings a
+  checkout back to the published versions (use `--recurse-submodules` on the
+  first clone).
+
+With an empty `mods/` the build still works, it just has no mods. Each mod's own
+licence applies to its sources.
 
 ## Mod compatibility
 
@@ -164,7 +167,8 @@ build fails; there are no per-mod retargeting or stub fallbacks.
 
 ## Adding a mod
 
-- Put the mod in `mods/<id>/`; no profile row is needed.
+- Put the mod in `mods/<id>/`, or in `mods/_android/<id>/` for an Android-only one;
+  there is no list to update and nothing to register.
 - Builtin-only mods need only a `sunrise-mod.toml` and `Cargo.toml`.
 - Mods with mixins also need their targets written against the checked-out
   source. Add any new mixin target module to `TARGET_FILES` in `pack/build.py`.

@@ -2,14 +2,11 @@
 !.github/
 __pycache__/
 *.pyc
-/launcher/.docs
-/launcher/.ref
-/launcher/.tmp
 /pack/cache
 /.output
 /pack/android/debug.keystore
 /pack/config/sunrise-mods
 
-# Mod sources are not part of this repository: put them in mods/<id>/ locally, or fetch the
-# ones pinned in pack/profile.toml with `python pack/fetch.py`.
+# Mod sources live in their own repository, cloned into mods/ (third-party mods are
+# submodules of that one). The build only scans whatever is there.
 /mods/
