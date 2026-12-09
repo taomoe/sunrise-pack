@@ -4,7 +4,7 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 
 - `.src/` 是上游游戏源码的一次检出，每次构建前被重置到它当前的提交；
 - `mods/<id>/` 是各个 Rust 原生 mod，构建脚本自动发现；mod 源码 **不放在本仓库**：
-  整合包源码是独立的 mods 仓库，克隆到 `mods/`，别人的 mod 则由它里面的 `mods.toml`
+  整合包源码是独立的 mods 仓库，克隆到 `mods/`，别人的 mod 则由它里面的 `mods.def`
   在构建时从各自的仓库拉到缓存；
 - `pack/` 是构建输入与输出：`pack/build.py` 一个驱动，编出 PC 版游戏或 Android APK。
 
@@ -17,7 +17,7 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 .src/                 Sunrise 上游源码（不提交，./update.sh 拉取）
 .game/                本机游戏目录（不提交，存放已准备的游戏文件与存档）
 mods/                 整合包 mod 源码（独立 git 仓库，clone 到这里，不提交）
-  mods.toml           别人的 mod 仓库清单（构建时拉到 pack/cache/mods）
+  mods.def            一行一个链接：别人的 mod 仓库（构建时拉到 pack/cache/mods）
   <id>/               两个包都会构建的 mod
   _android/<id>/      只构建进 Android 包的 mod
 pack/build.py         构建驱动：PC 游戏与 Android 包
@@ -73,30 +73,32 @@ git clone <mods 仓库地址> mods
 - `mods/` 本身：自己的 mod 就是普通目录，`<id>/` 两个目标都构建，`_android/<id>/`
   只构建进 Android 包（PC 构建跳过任何名字为 `_android` 的目录，`-android` 这类名字
   没有特殊含义）；
-- `pack/cache/mods/`：`mods/mods.toml` 里列出的别人的仓库，构建时浅克隆（`--depth=1`）
-  到缓存。**一个条目就是一个 mod**：仓库里必须只有一份 `sunrise-mod.toml`（可以在任意
+- `pack/cache/mods/`：`mods/mods.def` 里列出的别人的仓库，构建时浅克隆（`--depth=1`）
+  到缓存。**一行链接就是一个 mod**：仓库里必须只有一份 `sunrise-mod.toml`（可以在任意
   子文件夹里），构建只从它构建出这一个 mod。
 
-```toml
-[[mods]]
-# 仓库地址，可以直接是 GitHub 的子文件夹链接（/tree/<分支>/<路径>）
-url = "https://github.com/arismoko/sunrise-ports/tree/sunrise/armorhud"
-commit = "51beab623ed91f01ab347dd9cdee61196d4a240f"   # 可选；不写就用该分支/默认分支最新
-path = "_android/armorhud"                            # 可选；缓存里的目录名，默认取子文件夹名
+```text
+# 一行一个链接；空行和 # 开头的行会被忽略
+# 固定 commit 就把它写进链接
+https://github.com/arismoko/horizon-rust-mods/tree/76e10db34981cfda7cdde8eb2c67ae6fbde62645
+# 不写 commit 就是默认分支最新
+https://github.com/OlaHulleberg/create-sunrise
+# 分支或子文件夹：/tree/<分支或commit>/<目录>
+https://github.com/arismoko/sunrise-ports/tree/sunrise/armorhud
 ```
 
-- 一个条目里有零份或多份 `sunrise-mod.toml` 都会报错：一个仓库只能出一个 mod；
-- `path` 里有 `_android`（如上）它就只进 Android 包；不写 `path` 时用子文件夹名，
-  没有子文件夹就用仓库名；
-- 条目删掉后，缓存里对应的 clone 和 mod 下次构建会被清掉。
+- 一个链接里有零份或多份 `sunrise-mod.toml` 都会报错：一个链接只能出一个 mod；
+- 缓存里的目录名取链接里的子文件夹路径，没有子文件夹就用仓库名；路径里带 `_android`
+  （如 `/tree/main/_android/touch`）就只进 Android 包；
+- 删掉一行后，缓存里对应的 clone 和 mod 下次构建会被清掉。
 
-`pack/build.py` 没有注册表，也没有单独的 mod 列表文件（除了那个 `mods.toml`）；
+`pack/build.py` 没有注册表，也没有单独的 mod 列表文件（除了那个 `mods.def`）；
 `mods/` 为空时构建也能跑，只是没有 mod。
 
 ## 许可
 
 - 构建脚本：MIT，见 [LICENSE](LICENSE)。
-- mod 源码在独立的 mods 仓库里，每个 mod 保留自己的许可；别人的 mod 按 `mods.toml`
+- mod 源码在独立的 mods 仓库里，每个 mod 保留自己的许可；别人的 mod 按 `mods.def`
   从各自的仓库拉取，许可随各自的仓库。
 - Jade 是 CC BY-NC-SA 4.0（禁止商业使用，相同方式共享），InvMove 是 LGPL-3.0-only：
   分发整包时这些许可仍然生效。

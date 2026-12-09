@@ -2,7 +2,7 @@
 
 This is a single-source-tree modpack build. `.src/` is reset and rebuilt by the
 script; mod sources live in `mods/`, a checkout of the pack's own repository, and
-in `pack/cache/mods`, where the repositories its `mods.toml` lists are fetched at
+in `pack/cache/mods`, where the repositories its `mods.def` lists are fetched at
 build time (see "Where mods come from"); build inputs and outputs live in
 `pack/` and `.output/`.
 
@@ -11,7 +11,7 @@ build time (see "Where mods come from"); build inputs and outputs live in
 ```text
 .src/                 game source, reset to the commit checked out there on every build
 mods/                 the pack's mod sources: its own git repository, cloned here
-mods/mods.toml        repositories fetched into pack/cache/mods at build time
+mods/mods.def        repositories fetched into pack/cache/mods at build time
 mods/<id>             a mod built into both targets
 mods/_android/<id>    a mod built into the Android package only
 pack/build.py         the one build driver: PC game and Android package
@@ -45,13 +45,13 @@ build time and nothing else.
    `git reset --hard <commit>` and `git clean -fd` there (not `-fdx`, so
    `target/` and caches stay). Update the upstream version in `.src/` with git;
    there is no separate base pin.
-2. Clones or updates every repository `mods/mods.toml` lists, shallow
-   (`--depth=1`) into `pack/cache/repos/` — a `commit` pins one revision,
-   otherwise the tip of the tree URL's branch (or the default branch) is used —
-   copies the single mod each repository holds into `pack/cache/mods/<path>`,
-   then discovers every `sunrise-mod.toml` below `mods/` and that cache and
-   copies each mod into `.src/extras/mods/<id>/`. Entries that disappeared remove
-   their clones on the next build.
+2. Clones or updates every repository `mods/mods.def` links, shallow
+   (`--depth=1`) into `pack/cache/repos/` — a commit in the URL pins that
+   revision, otherwise the tip of the URL's branch (or the default branch) is
+   used — copies the single mod each repository holds into
+   `pack/cache/mods/<path>`, then discovers every `sunrise-mod.toml` below
+   `mods/` and that cache and copies each mod into `.src/extras/mods/<id>/`.
+   Lines that disappeared remove their clones on the next build.
 3. Generates builtin manifests/Cargo entries and appends the mod entry point.
 4. Converts each mod's existing `[[native.mixin]]` rows to a horizon-mixins
    input. Mods' `[native].sunrise` pins are ignored: reset, mixin and build all
@@ -68,8 +68,8 @@ No full game source copy is made at any point.
 
 `pack/cache` keeps three kinds of state. `pack/cache/jars` is downloaded from
 Modrinth and survives between builds: a jar fetched once is not fetched again.
-`pack/cache/repos` holds the shallow clones of the repositories `mods/mods.toml`
-names and `pack/cache/mods` the one mod copied out of each; both are updated on
+`pack/cache/repos` holds the shallow clones of the repositories `mods/mods.def`
+links, `pack/cache/mods` the one mod copied out of each; both are updated on
 every build and kept between builds. `pack/cache/mixins`, `mixin-applied` and
 `mixin-workspace` are generated from the mods and the source on every build, so
 they are deleted once the build ends.
@@ -164,24 +164,27 @@ any depth:
   targets, `mods/_android/<id>/` into the Android package only. A directory is
   Android-only exactly when it is named `_android`; nothing matches on names
   like `-android`, and the rest of the subdirectory scan is unchanged.
-- `pack/cache/mods/`, where the entries of `mods/mods.toml` are cloned at build
+- `pack/cache/mods/`, where the links of `mods/mods.def` are cloned at build
   time (shallow, `--depth=1`; the clone itself sits in `pack/cache/repos/`):
 
-  ```toml
-  [[mods]]
-  # a GitHub tree URL names the branch and a folder inside the repository
-  url = "https://github.com/arismoko/sunrise-ports/tree/sunrise/armorhud"
-  commit = "51beab623ed91f01ab347dd9cdee61196d4a240f"   # optional, branch/default tip otherwise
-  path = "_android/armorhud"                            # optional, subfolder name otherwise
+  ```text
+  # one link per line, blank lines and lines starting with # are ignored
+  # a commit in the URL pins that revision
+  https://github.com/arismoko/horizon-rust-mods/tree/76e10db34981cfda7cdde8eb2c67ae6fbde62645
+  # no commit means the default branch's latest
+  https://github.com/OlaHulleberg/create-sunrise
+  # a branch or commit plus a folder: /tree/<ref>/<dir>
+  https://github.com/arismoko/sunrise-ports/tree/sunrise/armorhud
   ```
 
-  One entry is one mod: the repository must hold exactly one
+  One link is one mod: the repository must hold exactly one
   `sunrise-mod.toml` (it may sit at any depth, e.g. in a subfolder), and a
   checkout with zero or several of them fails the build. Only that mod's folder
-  is copied below `MODS_CACHE/<path>`. A `path` may contain an `_android`
-  folder to keep the mod out of the PC build. The clones survive between builds,
-  are updated on every build, and an entry that is removed drops its clone and
-  its mod on the next build.
+  is copied below `pack/cache/mods/<path>`, where `path` is the folder in the
+  tree URL (or the repository name when the URL names no folder); a path with
+  an `_android` folder keeps the mod out of the PC build. The clones survive
+  between builds, are updated on every build, and a line that is removed drops
+  its clone and its mod on the next build.
 
 With an empty `mods/` the build still works, it just has no mods. Each mod's own
 licence applies to its sources.
@@ -197,10 +200,10 @@ build fails; there are no per-mod retargeting or stub fallbacks.
 
 - Put the mod in `mods/<id>/`, or in `mods/_android/<id>/` for an Android-only one;
   there is no list to update for your own mods, nothing to register.
-- A mod from its own repository goes into `mods/mods.toml`: a `url` (the
-  repository, or a GitHub tree URL for one folder and branch), an optional
-  `commit` and an optional cache `path`. One repository per entry, and exactly
-  one `sunrise-mod.toml` in it, because one entry builds one mod.
+- A mod from its own repository goes into `mods/mods.def`: one line per
+  repository, a plain URL or a GitHub tree URL (`/tree/<branch-or-commit>/<dir>`),
+  no other syntax. One line, one repository, and exactly one
+  `sunrise-mod.toml` in it, because one line builds one mod.
 - Builtin-only mods need only a `sunrise-mod.toml` and `Cargo.toml`.
 - Mods with mixins also need their targets written against the checked-out
   source. Add any new mixin target module to `TARGET_FILES` in `pack/build.py`.

@@ -12,10 +12,11 @@ mod的mixin由./pack自动注入，不需要修改任何src下的上游代码！
   - `target/debug`（桌面构建产物，`.output/desktop-debug` 里的 exe 不受影响）
   - 别删 `target/aarch64-linux-android/debug/deps` 和 `target/<target>/debug/.fingerprint`：那等于全量重编。
 
-`pack/cache` 能复用的只有 `jars/`（Modrinth 下载的原版 jar），其余的 mixin 工作区每次构建都重新生成、构建结束就删；`.output` 在项目根目录。
+`pack/cache` 里可复用的是 `jars/`、`repos/`（mod 仓库的浅 clone）、`mods/`（从各仓库取出的那一个 mod），
+只有 mixin 工作区每次构建重新生成、构建结束就删；`.output` 在项目根目录。
 
-mod 源码在 `mods/` 里，那是独立的一个 git 仓库，本仓库不提交它。`mods/mods.toml` 列出的别人的
-mod 仓库在构建时浅克隆（`--depth=1`）到 `pack/cache/repos`，再把其中的那个 mod 复制到
-`pack/cache/mods`；一个条目必须正好有一份 `sunrise-mod.toml`（一个条目一个 mod）。
+mod 源码在 `mods/` 里，那是独立的一个 git 仓库，本仓库不提交它。`mods/mods.def` 一行一个链接，
+构建时浅克隆（`--depth=1`）到 `pack/cache/repos`，再把其中的那个 mod 复制到 `pack/cache/mods`；
+一个链接（`/tree/<分支或commit>[/<目录>]` 也可以）必须正好有一份 `sunrise-mod.toml`，一个链接一个 mod。
 `pack/build.py` 扫描 `mods/` 与 `pack/cache/mods` 下任意深度的 `sunrise-mod.toml`；只有名字为
 `_android` 的目录是 Android 包专用（PC 构建跳过），`-android` 之类的名字没有特殊含义。

@@ -3,7 +3,7 @@
 
 The game source in `../.src` is a disposable workspace: every build resets it to
 whatever commit is currently checked out there, fetches the mod repositories that
-`../mods/mods.toml` lists into `pack/cache/mods`, copies every mod source below
+`../mods/mods.def` lists into `pack/cache/mods`, copies every mod source below
 `../mods` and that cache into the workspace, applies native mixin output back into
 the source tree, and then builds one of two targets.
 
@@ -50,7 +50,7 @@ PACK = ROOT / "pack"
 GAME = ROOT / ".src"
 CACHE = PACK / "cache"
 MODS_DIR = ROOT / "mods"
-MODS_FILE = MODS_DIR / "mods.toml"
+MODS_FILE = MODS_DIR / "mods.def"
 MODS_CACHE = CACHE / "mods"
 REPO_CACHE = CACHE / "repos"
 ANDROID = PACK / "android"
@@ -533,12 +533,16 @@ def apply_mixins(
                 f.write("\n".join(extra) + "\n")
 
 
-def mod_repos() -> list[dict]:
-    """The entries `mods/mods.toml` lists: one repository each, and one mod each."""
+def mod_repos() -> list[str]:
+    """The links `mods/mods.def` lists, one repository (and one mod) per line."""
     if not MODS_FILE.is_file():
         return []
-    data = tomllib.loads(MODS_FILE.read_text(encoding="utf-8"))
-    return data.get("mods", [])
+    links = []
+    for line in MODS_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            links.append(line)
+    return links
 
 
 def split_repo_url(url: str) -> tuple[str, str]:
@@ -557,13 +561,11 @@ def repo_key(url: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", cleaned)
 
 
-def mod_path(entry: dict, url: str, subpath: str) -> str:
-    """Where the mod lands in `pack/cache/mods`: `path`, or the folder/repository name."""
-    default = subpath.rsplit("/", 1)[-1] if subpath else url.rstrip("/").rsplit("/", 1)[-1]
-    name = (entry.get("path") or default.removesuffix(".git")).strip("/")
-    parts = name.split("/")
-    if not name or "\\" in name or any(part in ("", ".", "..") for part in parts):
-        raise SystemExit(f"mods.toml: bad path {name!r} for {entry['url']}")
+def mod_dir(url: str, subdir: str) -> str:
+    """Where the mod lands in `pack/cache/mods`: the tree folder, or the repository name."""
+    name = (subdir or url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")).strip("/")
+    if not name or "\\" in name or any(part in ("", ".", "..") for part in name.split("/")):
+        raise SystemExit(f"mods.def: bad folder {name!r} for {url}")
     return name
 
 
@@ -599,23 +601,20 @@ def resolve_tree(repo: Path, url: str, path: str) -> tuple[str, str, str]:
             sha = git_out(repo, "rev-parse", "FETCH_HEAD")
             if sha:
                 return ref, "/".join(parts[i:]), sha
-    raise SystemExit(f"mods.toml: {url}: no branch or tag named {path!r}")
+    raise SystemExit(f"mods.def: {url}: no branch, tag or commit named {path!r}")
 
 
 def sync_mods() -> None:
-    """Clone or update every repository `mods/mods.toml` names, latest unless pinned."""
-    entries = mod_repos()
+    """Clone or update every repository `mods/mods.def` names, latest unless the URL pins one."""
+    links = mod_repos()
     MODS_CACHE.mkdir(parents=True, exist_ok=True)
     REPO_CACHE.mkdir(parents=True, exist_ok=True)
     kept_repos: set[Path] = set()
     kept_mods: set[Path] = set()
-    for entry in entries:
-        url = entry["url"]
+    for url in links:
         clone_url, subpath = split_repo_url(url)
         repo = (REPO_CACHE / repo_key(clone_url)).resolve()
-        dest = (MODS_CACHE / mod_path(entry, clone_url, subpath)).resolve()
         kept_repos.add(repo)
-        kept_mods.add(dest)
         if (repo / ".git").is_dir() and git_out(repo, "remote", "get-url", "origin") != clone_url:
             remove_tree(repo)
         if not (repo / ".git").is_dir():
@@ -628,17 +627,12 @@ def sync_mods() -> None:
         subdir = ""
         if subpath:
             _, subdir, ref_sha = resolve_tree(repo, url, subpath)
-        commit = entry.get("commit")
-        if commit:
-            if not git_out(repo, "cat-file", "-e", f"{commit}^{{commit}}"):
-                run(["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "origin", commit])
-            tip = commit
-        elif ref_sha:
+        if ref_sha:
             tip = ref_sha
         else:
             tip = git_out(repo, "rev-parse", "origin/HEAD")
             if not tip:
-                raise SystemExit(f"mods.toml: {url}: the clone has no origin/HEAD")
+                raise SystemExit(f"mods.def: {url}: the clone has no origin/HEAD")
         run(["git", "-C", str(repo), "checkout", "--quiet", "--detach", tip])
         manifests = [
             path
@@ -650,15 +644,17 @@ def sync_mods() -> None:
         ]
         if len(manifests) != 1:
             raise SystemExit(
-                f"mods.toml: {url}: expected exactly one sunrise-mod.toml, "
+                f"mods.def: {url}: expected exactly one sunrise-mod.toml, "
                 f"found {len(manifests)}"
             )
         mod_src = manifests[0].parent
         if subdir and not mod_src.resolve().is_relative_to((repo / subdir).resolve()):
             raise SystemExit(
-                f"mods.toml: {url}: the mod is {mod_src.relative_to(repo).as_posix()}, "
+                f"mods.def: {url}: the mod is {mod_src.relative_to(repo).as_posix()}, "
                 f"not below {subdir}"
             )
+        dest = (MODS_CACHE / mod_dir(clone_url, subdir)).resolve()
+        kept_mods.add(dest)
         copy_mod(mod_src, dest)
         print(f"mod source: {dest.relative_to(MODS_CACHE)} <- {url} at {tip[:12]}")
     for repo in sorted(REPO_CACHE.iterdir()):
@@ -681,7 +677,7 @@ def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Pa
     A mod may sit at any depth (`mods/create-sunrise/create`), and its own folder is
     the one holding the manifest. Mods below an `_android` folder are skipped unless
     asked for: they are built into the Android package only. The repositories
-    `mods/mods.toml` lists are fetched into `pack/cache/mods` before this scan.
+    `mods/mods.def` lists are fetched into `pack/cache/mods` before this scan.
     """
     found = []
     seen: dict[str, Path] = {}
