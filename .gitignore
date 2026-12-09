@@ -7,6 +7,6 @@ __pycache__/
 /pack/android/debug.keystore
 /pack/config/sunrise-mods
 
-# Mod sources live in their own repository, cloned into mods/ (third-party mods are
-# submodules of that one). The build only scans whatever is there.
+# Mod sources live in their own repository, cloned into mods/ (its mods.toml lists the
+# third-party repositories the build fetches). The build only scans whatever is there.
 /mods/

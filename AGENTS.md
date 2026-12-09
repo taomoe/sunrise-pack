@@ -14,6 +14,8 @@ mod的mixin由./pack自动注入，不需要修改任何src下的上游代码！
 
 `pack/cache` 能复用的只有 `jars/`（Modrinth 下载的原版 jar），其余的 mixin 工作区每次构建都重新生成、构建结束就删；`.output` 在项目根目录。
 
-mod 源码在 `mods/` 里，那是独立的一个 git 仓库（别人的 mod 用 submodule 钉住），本仓库不提交它。
-`pack/build.py` 只扫描 `mods/` 下任意深度的 `sunrise-mod.toml`；只有名字为 `_android` 的目录是
-Android 包专用（PC 构建跳过），`-android` 之类的名字没有特殊含义。
+mod 源码在 `mods/` 里，那是独立的一个 git 仓库，本仓库不提交它。`mods/mods.toml` 列出的别人的
+mod 仓库在构建时浅克隆（`--depth=1`）到 `pack/cache/repos`，再把其中的那个 mod 复制到
+`pack/cache/mods`；一个条目必须正好有一份 `sunrise-mod.toml`（一个条目一个 mod）。
+`pack/build.py` 扫描 `mods/` 与 `pack/cache/mods` 下任意深度的 `sunrise-mod.toml`；只有名字为
+`_android` 的目录是 Android 包专用（PC 构建跳过），`-android` 之类的名字没有特殊含义。

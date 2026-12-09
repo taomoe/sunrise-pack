@@ -2,9 +2,10 @@
 """Single-tree Sunrise modpack build: the PC game and the Android package.
 
 The game source in `../.src` is a disposable workspace: every build resets it to
-whatever commit is currently checked out there, copies mod sources from
-`../mods` into it, applies native mixin output back into the source tree, and
-then builds one of two targets.
+whatever commit is currently checked out there, fetches the mod repositories that
+`../mods/mods.toml` lists into `pack/cache/mods`, copies every mod source below
+`../mods` and that cache into the workspace, applies native mixin output back into
+the source tree, and then builds one of two targets.
 
     python pack/build.py                     # PC game, debug    -> .output/desktop-debug/
     python pack/build.py --release            # PC game, release  -> .output/desktop-release/
@@ -36,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -47,6 +49,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "pack"
 GAME = ROOT / ".src"
 CACHE = PACK / "cache"
+MODS_DIR = ROOT / "mods"
+MODS_FILE = MODS_DIR / "mods.toml"
+MODS_CACHE = CACHE / "mods"
+REPO_CACHE = CACHE / "repos"
 ANDROID = PACK / "android"
 # Every build output lands here, one directory or file per target and profile.
 OUTPUT = ROOT / ".output"
@@ -56,7 +62,7 @@ CONFIG = PACK / "config"
 # The original Java jars the mods' `[[jar]]` layers name, by SHA-512. Downloaded once from
 # Modrinth's CDN and kept across builds; the game reads them from `<home>/jars`.
 JAR_CACHE = CACHE / "jars"
-# The rest of the cache is regenerated from the mods and the source on every build, so it is
+# The mixin scratch below is regenerated from the mods and the source on every build, so it is
 # dropped once the build is done instead of growing between builds.
 SCRATCH_CACHE = ("mixin-workspace", "mixin-applied", "mixins")
 MODRINTH_API = "https://api.modrinth.com/v2"
@@ -527,27 +533,178 @@ def apply_mixins(
                 f.write("\n".join(extra) + "\n")
 
 
+def mod_repos() -> list[dict]:
+    """The entries `mods/mods.toml` lists: one repository each, and one mod each."""
+    if not MODS_FILE.is_file():
+        return []
+    data = tomllib.loads(MODS_FILE.read_text(encoding="utf-8"))
+    return data.get("mods", [])
+
+
+def split_repo_url(url: str) -> tuple[str, str]:
+    """`https://github.com/o/r/tree/ref/dir` -> (`https://github.com/o/r`, `ref/dir`)."""
+    match = re.match(
+        r"^(https?://(?:www\.)?github\.com/[^/]+/[^/?#]+?)(?:\.git)?/tree/([^#?]+)$",
+        url,
+    )
+    if not match:
+        return url, ""
+    return match.group(1), match.group(2).strip("/")
+
+
+def repo_key(url: str) -> str:
+    cleaned = re.sub(r"^[a-z+]+://", "", url).rstrip("/").removesuffix(".git")
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", cleaned)
+
+
+def mod_path(entry: dict, url: str, subpath: str) -> str:
+    """Where the mod lands in `pack/cache/mods`: `path`, or the folder/repository name."""
+    default = subpath.rsplit("/", 1)[-1] if subpath else url.rstrip("/").rsplit("/", 1)[-1]
+    name = (entry.get("path") or default.removesuffix(".git")).strip("/")
+    parts = name.split("/")
+    if not name or "\\" in name or any(part in ("", ".", "..") for part in parts):
+        raise SystemExit(f"mods.toml: bad path {name!r} for {entry['url']}")
+    return name
+
+
+def git_out(repo: Path, *args: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        capture_output=True,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a directory, clearing the read-only bit git sets on its pack files."""
+    def retry(func, target, _excinfo):
+        os.chmod(target, 0o700)
+        func(target)
+
+    shutil.rmtree(path, onerror=retry)
+
+
+def resolve_tree(repo: Path, url: str, path: str) -> tuple[str, str, str]:
+    """Split a tree path into the branch/tag it names and the folder below it."""
+    parts = [part for part in path.split("/") if part]
+    for i in range(len(parts), 0, -1):
+        ref = "/".join(parts[:i])
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "origin", ref],
+            text=True,
+            capture_output=True,
+        )
+        if proc.returncode == 0:
+            sha = git_out(repo, "rev-parse", "FETCH_HEAD")
+            if sha:
+                return ref, "/".join(parts[i:]), sha
+    raise SystemExit(f"mods.toml: {url}: no branch or tag named {path!r}")
+
+
+def sync_mods() -> None:
+    """Clone or update every repository `mods/mods.toml` names, latest unless pinned."""
+    entries = mod_repos()
+    MODS_CACHE.mkdir(parents=True, exist_ok=True)
+    REPO_CACHE.mkdir(parents=True, exist_ok=True)
+    kept_repos: set[Path] = set()
+    kept_mods: set[Path] = set()
+    for entry in entries:
+        url = entry["url"]
+        clone_url, subpath = split_repo_url(url)
+        repo = (REPO_CACHE / repo_key(clone_url)).resolve()
+        dest = (MODS_CACHE / mod_path(entry, clone_url, subpath)).resolve()
+        kept_repos.add(repo)
+        kept_mods.add(dest)
+        if (repo / ".git").is_dir() and git_out(repo, "remote", "get-url", "origin") != clone_url:
+            remove_tree(repo)
+        if not (repo / ".git").is_dir():
+            shutil.rmtree(repo, ignore_errors=True)
+            print(f"cloning {clone_url}")
+            run(["git", "clone", "--quiet", "--depth=1", clone_url, str(repo)])
+        else:
+            run(["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "--prune", "origin"])
+        ref_sha = None
+        subdir = ""
+        if subpath:
+            _, subdir, ref_sha = resolve_tree(repo, url, subpath)
+        commit = entry.get("commit")
+        if commit:
+            if not git_out(repo, "cat-file", "-e", f"{commit}^{{commit}}"):
+                run(["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "origin", commit])
+            tip = commit
+        elif ref_sha:
+            tip = ref_sha
+        else:
+            tip = git_out(repo, "rev-parse", "origin/HEAD")
+            if not tip:
+                raise SystemExit(f"mods.toml: {url}: the clone has no origin/HEAD")
+        run(["git", "-C", str(repo), "checkout", "--quiet", "--detach", tip])
+        manifests = [
+            path
+            for path in repo.rglob("sunrise-mod.toml")
+            if not any(
+                part == "target" or part.startswith(".")
+                for part in path.relative_to(repo).parts
+            )
+        ]
+        if len(manifests) != 1:
+            raise SystemExit(
+                f"mods.toml: {url}: expected exactly one sunrise-mod.toml, "
+                f"found {len(manifests)}"
+            )
+        mod_src = manifests[0].parent
+        if subdir and not mod_src.resolve().is_relative_to((repo / subdir).resolve()):
+            raise SystemExit(
+                f"mods.toml: {url}: the mod is {mod_src.relative_to(repo).as_posix()}, "
+                f"not below {subdir}"
+            )
+        copy_mod(mod_src, dest)
+        print(f"mod source: {dest.relative_to(MODS_CACHE)} <- {url} at {tip[:12]}")
+    for repo in sorted(REPO_CACHE.iterdir()):
+        if repo.is_dir() and repo.resolve() not in kept_repos:
+            remove_tree(repo)
+    for manifest in list(MODS_CACHE.rglob("sunrise-mod.toml")):
+        if manifest.parent.resolve() not in kept_mods:
+            remove_tree(manifest.parent)
+    for cache in (MODS_CACHE, REPO_CACHE):
+        for path in sorted((path for path in cache.rglob("*") if path.is_dir()), reverse=True):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+
+
 def discover_mods(include_package_only: bool = False) -> list[tuple[str, str, Path, dict]]:
-    """Every directory below mods/ with a sunrise-mod.toml, sorted by mod id.
+    """Every directory below mods/ and pack/cache/mods with a sunrise-mod.toml, by mod id.
 
     A mod may sit at any depth (`mods/create-sunrise/create`), and its own folder is
     the one holding the manifest. Mods below an `_android` folder are skipped unless
-    asked for: they are built into the Android package only.
+    asked for: they are built into the Android package only. The repositories
+    `mods/mods.toml` lists are fetched into `pack/cache/mods` before this scan.
     """
-    root = ROOT / "mods"
     found = []
-    for manifest in sorted(root.rglob("sunrise-mod.toml")):
-        mod_src = manifest.parent
-        parts = mod_src.relative_to(root).parts
-        if any(part == "target" or part.startswith(".") for part in parts):
+    seen: dict[str, Path] = {}
+    for root in (MODS_DIR, MODS_CACHE):
+        if not root.is_dir():
             continue
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        if ANDROID_ONLY_DIR in parts and not include_package_only:
-            print(f"skipping {data['id']}: it is built into the Android package only")
-            continue
-        cargo = tomllib.loads((mod_src / "Cargo.toml").read_text(encoding="utf-8"))
-        crate = cargo["package"]["name"]
-        found.append((data["id"], crate, mod_src, data))
+        for manifest in sorted(root.rglob("sunrise-mod.toml")):
+            mod_src = manifest.parent
+            parts = mod_src.relative_to(root).parts
+            if any(part == "target" or part.startswith(".") for part in parts):
+                continue
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            if data["id"] in seen:
+                raise SystemExit(
+                    f"duplicate mod id {data['id']}: {seen[data['id']]} and {mod_src}"
+                )
+            seen[data["id"]] = mod_src
+            if ANDROID_ONLY_DIR in parts and not include_package_only:
+                print(f"skipping {data['id']}: it is built into the Android package only")
+                continue
+            cargo = tomllib.loads((mod_src / "Cargo.toml").read_text(encoding="utf-8"))
+            crate = cargo["package"]["name"]
+            found.append((data["id"], crate, mod_src, data))
     return sorted(found, key=lambda item: item[0])
 
 
@@ -696,6 +853,7 @@ def build_desktop(args: argparse.Namespace) -> None:
         run(["git", "reset", "--hard", base], cwd=src)
         run(["git", "clean", "-fd"], cwd=src)  # never -x: keep target/ and caches
 
+    sync_mods()
     crates, native_mods = install_mods(src, include_package_only=False)
     patch_crates(src, crates)
     apply_mixins(src, native_mods, base)
@@ -1026,6 +1184,7 @@ def build_android(args: argparse.Namespace) -> None:
     src = GAME
     base = source_revision(src)
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    sync_mods()
     env = toolchain_env()
 
     resources = (args.resources or default_resources()).resolve()
