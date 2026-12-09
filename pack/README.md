@@ -15,8 +15,8 @@ pack/android/         the Android package: manifest, patched crates, crate sourc
 pack/fetch.py         optional pinned source fetcher
 pack/tools/           pinned horizon-mixins tool
 pack/config/          presets shipped with the build (see "Preset config")
-pack/cache/           generated mixin inputs and minimal mixin workspace
-pack/.output/         every build output (see "Build")
+pack/cache/           the Modrinth jar download cache; every other cache is scratch
+.output/              every build output (see "Build")
 ```
 
 ## Build
@@ -24,10 +24,10 @@ pack/.output/         every build output (see "Build")
 ```sh
 python pack/fetch.py   # optional; only fetches mods with a url
 
-python pack/build.py                      # PC game, debug    -> pack/.output/desktop-debug/
-python pack/build.py --release            # PC game, release  -> pack/.output/desktop-release/
-python pack/build.py --android            # Android, debug    -> pack/.output/debug.apk
-python pack/build.py --android --release  # Android, release  -> pack/.output/release.apk
+python pack/build.py                      # PC game, debug    -> .output/desktop-debug/
+python pack/build.py --release            # PC game, release  -> .output/desktop-release/
+python pack/build.py --android            # Android, debug    -> .output/debug.apk
+python pack/build.py --android --release  # Android, release  -> .output/release.apk
 python pack/build.py --android --low      # the same, kept out of the way of other programs
 ```
 
@@ -52,10 +52,15 @@ build time and nothing else.
    the target functions, then copies the patched functions and generated
    support modules back into `.src/`.
 6. Builds `sunrise-official` and stages builtin resources.
-7. Copies the result into `pack/.output/desktop-debug/` (or `desktop-release/` with
+7. Copies the result into `.output/desktop-debug/` (or `desktop-release/` with
    `--release`) and seeds `pack/config/` beside the exe.
 
 No full game source copy is made at any point.
+
+`pack/cache` keeps two kinds of state. `pack/cache/jars` is downloaded from
+Modrinth and survives between builds: a jar fetched once is not fetched again.
+`pack/cache/mixins`, `mixin-applied` and `mixin-workspace` are generated from the
+mods and the source on every build, so they are deleted once the build ends.
 
 ## Android package
 
@@ -63,7 +68,7 @@ No full game source copy is made at any point.
 it, the native-TLS target, the touch mod's mixin, and how to debug on a device. `pack/android/solved.md` keeps the bugs that are fixed, and why they happened.
 
 ```sh
-python pack/build.py --android --release    # pack/.output/release.apk
+python pack/build.py --android --release    # .output/release.apk
 ```
 
 The same steps as the PC build (reset, mods, mixins), then `pack/android/android.patch` is
@@ -103,9 +108,9 @@ so the NDK's compiler-rt archive is linked in (`-C link-arg`), which `--android`
 NDK.
 
 `--resources` selects the prepared files (default: the newest `sunrise-resources.json` under
-`pack/.output/*/.minerust/.local/sunrise-client/`, `.game/.minerust/...` or an older
-`pack/output/`, `.release/`); `--skip-build` repacks the APK around an existing `.so`;
-`--no-reset` keeps the source tree as it is.
+`.output/*/.minerust/.local/sunrise-client/`, `.game/.minerust/...`, or an older
+`pack/.output/`, `pack/output/`, `.release/`); `--skip-build` repacks the APK around an
+existing `.so`; `--no-reset` keeps the source tree as it is.
 
 ## Preset config
 
@@ -127,9 +132,9 @@ whatever else the game reads to this tree the same way.
 ```sh
 ./update.sh              # fetch the latest official commit into .src/ (depth=1)
 python pack/fetch.py     # optional: fetch mods that live in their own repository
-./build.sh               # PC debug build   -> pack/.output/desktop-debug/
-./build.sh --release     # PC release build -> pack/.output/desktop-release/
-./build.sh --android     # Android APK      -> pack/.output/{debug,release}.apk
+./build.sh               # PC debug build   -> .output/desktop-debug/
+./build.sh --release     # PC release build -> .output/desktop-release/
+./build.sh --android     # Android APK      -> .output/{debug,release}.apk
 ```
 
 ## Where mods come from

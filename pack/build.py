@@ -6,10 +6,10 @@ whatever commit is currently checked out there, copies mod sources from
 `../mods` into it, applies native mixin output back into the source tree, and
 then builds one of two targets.
 
-    python pack/build.py                     # PC game, debug    -> pack/.output/desktop-debug/
-    python pack/build.py --release            # PC game, release  -> pack/.output/desktop-release/
-    python pack/build.py --android            # Android, debug    -> pack/.output/debug.apk
-    python pack/build.py --android --release  # Android, release  -> pack/.output/release.apk
+    python pack/build.py                     # PC game, debug    -> .output/desktop-debug/
+    python pack/build.py --release            # PC game, release  -> .output/desktop-release/
+    python pack/build.py --android            # Android, debug    -> .output/debug.apk
+    python pack/build.py --android --release  # Android, release  -> .output/release.apk
 
 Mods' own `[native].sunrise` pins are ignored: they are applied to the source
 revision that git has checked out, and any incompatibility is a hard error. The
@@ -49,13 +49,16 @@ CACHE = PACK / "cache"
 PROFILE = PACK / "profile.toml"
 ANDROID = PACK / "android"
 # Every build output lands here, one directory or file per target and profile.
-OUTPUT = PACK / ".output"
+OUTPUT = ROOT / ".output"
 # The pack's presets: shipped beside the game (the exe, `files/` on Android), never over
 # a file that is already there, so a player's own settings and saves stay.
 CONFIG = PACK / "config"
 # The original Java jars the mods' `[[jar]]` layers name, by SHA-512. Downloaded once from
 # Modrinth's CDN and kept across builds; the game reads them from `<home>/jars`.
 JAR_CACHE = CACHE / "jars"
+# The rest of the cache is regenerated from the mods and the source on every build, so it is
+# dropped once the build is done instead of growing between builds.
+SCRATCH_CACHE = ("mixin-workspace", "mixin-applied", "mixins")
 MODRINTH_API = "https://api.modrinth.com/v2"
 JARS_LIST = "jars.list"
 
@@ -123,7 +126,7 @@ NEWLINE = chr(10)
 GAME_FILES = "sunrise-client"
 # Where the game prepares its files on first start, newest wins: the outputs of this script, the
 # game folder kept beside the workspace, and the two places earlier builds wrote to.
-RESOURCE_ROOTS = (OUTPUT, ROOT / ".game", ROOT / ".release", PACK / "output")
+RESOURCE_ROOTS = (OUTPUT, ROOT / ".game", ROOT / ".release", PACK / ".output", PACK / "output")
 
 
 # `--low`: every step runs at below-normal priority with half the cores, so a build leaves the
@@ -1060,6 +1063,14 @@ def build_android(args: argparse.Namespace) -> None:
     print(f"built: {final}")
 
 
+def clear_scratch_cache() -> None:
+    for name in SCRATCH_CACHE:
+        shutil.rmtree(CACHE / name, ignore_errors=True)
+    for entry in CACHE.iterdir():
+        if entry.is_file() and entry.suffix == ".lock":
+            entry.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Build the Sunrise modpack: the PC game, or the Android package.",
@@ -1067,7 +1078,7 @@ def main() -> None:
     parser.add_argument(
         "--android",
         action="store_true",
-        help="build the Android package (pack/.output/release.apk, pack/.output/debug.apk)",
+        help="build the Android package (.output/release.apk, .output/debug.apk)",
     )
     parser.add_argument(
         "--release",
@@ -1094,10 +1105,13 @@ def main() -> None:
     if args.low:
         use_low()
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    if args.android:
-        build_android(args)
-    else:
-        build_desktop(args)
+    try:
+        if args.android:
+            build_android(args)
+        else:
+            build_desktop(args)
+    finally:
+        clear_scratch_cache()
 
 
 if __name__ == "__main__":

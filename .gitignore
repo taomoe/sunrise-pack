@@ -6,7 +6,7 @@ __pycache__/
 /launcher/.ref
 /launcher/.tmp
 /pack/cache
-/pack/.output
+/.output
 /pack/android/debug.keystore
 /pack/config/sunrise-mods
 

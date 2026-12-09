@@ -22,5 +22,4 @@ SOFTWARE.
 
 This licence covers the build driver and scripts in pack/ and the launcher in
 launcher/. Mod sources in mods/ are not part of this repository and keep their
-own licences; third-party ports are listed with their upstream licence in
-THIRD_PARTY_NOTICES.md.
+own licences; third-party ports keep their own upstream licences.

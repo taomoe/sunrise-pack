@@ -23,8 +23,8 @@ pack/fetch.py         可选：按 profile 拉取不在本仓库里的 mod 源�
 pack/android/         Android 包：manifest、上游补丁、sunrise-android crate、签名
 pack/tools/           构建用的 horizon-mixins 工具
 pack/config/          随包下发的预设配置
-pack/cache/           构建缓存（mixins 工作区、原版 jar），不提交
-pack/.output/         构建产物，不提交
+pack/cache/           构建缓存（只留下载来的原版 jar），不提交
+.output/             构建产物，不提交
 launcher/             启动器源码
 update.sh             拉取上游源码
 build.sh              构建入口
@@ -49,10 +49,10 @@ PC 版与 Android 包的构建：
 ./update.sh             # 把上游 Sunrise 源码拉进 .src/（depth=1，可用 SUNRISE_REMOTE 覆盖）
 python pack/fetch.py    # 按 pack/profile.toml 拉取钉住的 mod 源码（本地已放可跳过）
 
-./build.sh                      # PC debug     -> pack/.output/desktop-debug/
-./build.sh --release            # PC release   -> pack/.output/desktop-release/
-./build.sh --android            # Android debug-> pack/.output/debug.apk
-./build.sh --android --release  # Android 发布 -> pack/.output/release.apk
+./build.sh                      # PC debug     -> .output/desktop-debug/
+./build.sh --release            # PC release   -> .output/desktop-release/
+./build.sh --android            # Android debug-> .output/debug.apk
+./build.sh --android --release  # Android 发布 -> .output/release.apk
 ./build.sh --android --low      # 同上，降低优先级并限制核数，边用电脑边编
 ```
 
@@ -86,8 +86,7 @@ mod 源码适用它自己的许可。
 ## 许可
 
 - 构建脚本与启动器：MIT，见 [LICENSE](LICENSE)。
-- `mods/` 不在本仓库里，每个 mod 保留自己的许可；第三方移植的来源与许可见
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- `mods/` 不在本仓库里，每个 mod 保留自己的许可。
 - Jade 是 CC BY-NC-SA 4.0（禁止商业使用，相同方式共享），InvMove 是 LGPL-3.0-only：
   分发整包时这些许可仍然生效。
 - 本仓库不含 Minecraft 或 Sunrise 的游戏资源、也不含原版 jar；`pack/cache/jars`

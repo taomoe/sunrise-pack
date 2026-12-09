@@ -17,15 +17,15 @@
 | 原生库 | `lib/arm64-v8a/libsunrise_android.so`（cdylib，`crates/sunrise-android`） |
 | minSdk / targetSdk | 26 / 35 |
 | 屏幕 | `landscape`，`configChanges` 里**不能**写 `mcc`/`mnc`/`display`（aapt2 直接报错） |
-| 产物 | `pack/.output/release.apk` / `pack/.output/debug.apk`（约 700–880 MB） |
+| 产物 | `.output/release.apk` / `.output/debug.apk`（约 700–880 MB） |
 
 打 APK 的三步就是 `aapt2 link` → 用 python `zipfile`（`ZIP_STORED`）塞 `.so` 和 assets → `zipalign -f -p 4` → `apksigner`（`pack/android/debug.keystore`，首次构建自动生成）。没有 `zip` 命令可用，别用批处理拼 zip。
 
 ## 2. 构建命令
 
 ```sh
-python pack/build.py --android             # debug（默认）-> pack/.output/debug.apk
-python pack/build.py --android --release   # 出包用     -> pack/.output/release.apk
+python pack/build.py --android             # debug（默认）-> .output/debug.apk
+python pack/build.py --android --release   # 出包用     -> .output/release.apk
 python pack/build.py --android --release --skip-build --no-reset   # 只重新打包，复用已有 .so
 ```
 
@@ -44,7 +44,7 @@ python pack/build.py --android --release --skip-build --no-reset   # 只重新�
 
 也就是说**大头是链接和 LTO**：`[profile.release] lto = "thin"` + `codegen-units = 1`。debug 没量过，但这两个开关关掉后编译和链接都会明显变快，不是"差不多"。所以脚本默认 debug；只有出包时才 `--release`。debug 的 `.so` 更大，但 `--android` 统一 strip（release `--strip-unneeded`，debug `--strip-debug` 留符号表给 tombstone）。
 
-磁盘：`.src/target` 约 6 GB（release + std），APK 751 MB，`pack/.output/native-mods` 里还有一份 staged 的 native-mods（打完就删）。C 盘很紧时删 `.src/target/debug` 和 `target/aarch64-linux-android/debug`。
+磁盘：`.src/target` 约 6 GB（release + std），APK 751 MB，`.output/native-mods` 里还有一份 staged 的 native-mods（打完就删）。C 盘很紧时删 `.src/target/debug` 和 `target/aarch64-linux-android/debug`。
 
 ## 3. 资源为什么在包里、怎么进去
 
@@ -127,7 +127,7 @@ fatal runtime error: out of TLS keys, aborting
 
 ```sh
 adb devices -l                       # 现在常有两个设备：模拟器 + 真机，所有命令都要 -s
-adb -s <serial> install -r pack/.output/release.apk
+adb -s <serial> install -r .output/release.apk
 adb -s <serial> logcat -c; adb -s <serial> shell am start -n top.taomoe.minerust/android.app.NativeActivity
 adb -s <serial> logcat -d | grep -E "sunrise *:|RustStdoutStderr"
 ```
