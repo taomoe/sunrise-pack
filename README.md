@@ -5,8 +5,7 @@ Sunrise（用 Rust 重写的 Minecraft 26.3）整合包的单一源码树构建�
 - `.src/` 是上游游戏源码的一次检出，每次构建前被重置到它当前的提交；
 - `mods/<id>/` 是各个 Rust 原生 mod，构建脚本自动发现，不需要注册表；mod 源码
   **不放进本仓库**（`mods/` 已 git-ignore），本地放好或用 `pack/fetch.py` 拉取；
-- `pack/` 是构建输入与输出：`pack/build.py` 一个驱动，编出 PC 版游戏或 Android APK；
-- `launcher/` 是配套启动器（Go，我的 MyGo 框架）。
+- `pack/` 是构建输入与输出：`pack/build.py` 一个驱动，编出 PC 版游戏或 Android APK。
 
 所有 mod 都通过游戏的 mod SDK 构建；需要改上游函数的地方由 `pack/build.py` 调
 `horizon-mixins` 在构建时注入，不手改 `.src/` 里的代码，所以上游更新不会冲掉补丁。
@@ -25,7 +24,6 @@ pack/tools/           构建用的 horizon-mixins 工具
 pack/config/          随包下发的预设配置
 pack/cache/           构建缓存（只留下载来的原版 jar），不提交
 .output/             构建产物，不提交
-launcher/             启动器源码
 update.sh             拉取上游源码
 build.sh              构建入口
 ```
@@ -56,15 +54,8 @@ python pack/fetch.py    # 按 pack/profile.toml 拉取钉住的 mod 源码（本
 ./build.sh --android --low      # 同上，降低优先级并限制核数，边用电脑边编
 ```
 
-Android 包要把准备好游戏文件（资源）一起打进 APK，所以先在本机跑一次 PC 版游戏，
-或让启动器把游戏文件准备好；也可以用 `--resources` 指定目录。
-
-启动器（Go 1.27+，用到 `go tool mygo`，依赖由 `go.mod` 固定）：
-
-```sh
-./launcher/build.sh                    # windows/amd64 -> .release/启动器.exe
-./launcher/build.sh linux/amd64        # 其他平台
-```
+Android 包要把准备好游戏文件（资源）一起打进 APK，所以先在本机跑一次 PC 版游戏
+把文件准备好；也可以用 `--resources` 指定目录。
 
 ## mod 从哪里来
 
@@ -85,7 +76,7 @@ mod 源码适用它自己的许可。
 
 ## 许可
 
-- 构建脚本与启动器：MIT，见 [LICENSE](LICENSE)。
+- 构建脚本：MIT，见 [LICENSE](LICENSE)。
 - `mods/` 不在本仓库里，每个 mod 保留自己的许可。
 - Jade 是 CC BY-NC-SA 4.0（禁止商业使用，相同方式共享），InvMove 是 LGPL-3.0-only：
   分发整包时这些许可仍然生效。

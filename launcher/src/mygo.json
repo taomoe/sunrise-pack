@@ -1,7 +1,0 @@
-{
-  "name": "MineRustLauncher",
-  "identifier": "dev.minerust.launcher",
-  "version": "0.1.0",
-  "out": "build",
-  "android": { "minSdk": 26 }
-}

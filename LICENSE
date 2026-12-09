@@ -20,6 +20,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This licence covers the build driver and scripts in pack/ and the launcher in
-launcher/. Mod sources in mods/ are not part of this repository and keep their
-own licences; third-party ports keep their own upstream licences.
+This licence covers the build driver and scripts in pack/. Mod sources in mods/ are not
+part of this repository and keep their own licences; third-party ports keep their own
+upstream licences.
