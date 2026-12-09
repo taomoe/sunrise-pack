@@ -578,6 +578,14 @@ def git_out(repo: Path, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def has_commit(repo: Path, commit: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{commit}^{{commit}}"],
+        capture_output=True,
+    )
+    return proc.returncode == 0
+
+
 def remove_tree(path: Path) -> None:
     """Delete a directory, clearing the read-only bit git sets on its pack files."""
     def retry(func, target, _excinfo):
@@ -587,32 +595,66 @@ def remove_tree(path: Path) -> None:
     shutil.rmtree(path, onerror=retry)
 
 
-def resolve_tree(repo: Path, url: str, path: str) -> tuple[str, str, str]:
-    """Split a tree path into the branch/tag it names and the folder below it."""
-    parts = [part for part in path.split("/") if part]
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def remote_tree(url: str) -> tuple[str | None, str | None, dict[str, str]]:
+    """`git ls-remote --symref`: the HEAD commit, default branch and every ref, no objects."""
+    proc = subprocess.run(
+        ["git", "ls-remote", "--symref", url],
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"mods.def: cannot read {url}: {proc.stderr.strip()}")
+    head = None
+    default = None
+    refs: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if line.startswith("ref: "):
+            name = line[5:].split("	")[0]
+            if name.startswith("refs/heads/"):
+                default = name[len("refs/heads/"):]
+            continue
+        sha, _, name = line.partition("	")
+        if name == "HEAD":
+            head = sha
+        elif name.startswith("refs/heads/"):
+            refs[name[len("refs/heads/"):]] = sha
+        elif name.startswith("refs/tags/"):
+            tag = name[len("refs/tags/"):]
+            if tag.endswith("^{}"):
+                refs[tag[:-3]] = sha
+            elif tag not in refs:
+                refs[tag] = sha
+    return head, default, refs
+
+
+def tree_target(url: str, subpath: str, remote: tuple[str | None, str | None, dict[str, str]]) -> tuple[str, str, str | None]:
+    """(commit, folder below it, ref to fetch by) for a `/tree/<ref>[/<dir>]` link."""
+    parts = [part for part in subpath.split("/") if part]
+    if parts and SHA.fullmatch(parts[0]):
+        return parts[0], "/".join(parts[1:]), None
+    _, _, refs = remote
     for i in range(len(parts), 0, -1):
         ref = "/".join(parts[:i])
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "origin", ref],
-            text=True,
-            capture_output=True,
-        )
-        if proc.returncode == 0:
-            sha = git_out(repo, "rev-parse", "FETCH_HEAD")
-            if sha:
-                return ref, "/".join(parts[i:]), sha
-    raise SystemExit(f"mods.def: {url}: no branch, tag or commit named {path!r}")
+        if ref in refs:
+            return refs[ref], "/".join(parts[i:]), ref
+    raise SystemExit(f"mods.def: {url}: no branch, tag or commit named {subpath!r}")
 
 
 def sync_mods() -> None:
-    """Clone or update every repository `mods/mods.def` names, latest unless the URL pins one."""
+    """One shallow clone per repository; only commits the cache lacks are fetched."""
     links = mod_repos()
+    groups: dict[str, list[str]] = {}
+    for url in links:
+        clone_url, _ = split_repo_url(url)
+        groups.setdefault(clone_url, []).append(url)
     MODS_CACHE.mkdir(parents=True, exist_ok=True)
     REPO_CACHE.mkdir(parents=True, exist_ok=True)
     kept_repos: set[Path] = set()
     kept_mods: set[Path] = set()
-    for url in links:
-        clone_url, subpath = split_repo_url(url)
+    for clone_url, urls in groups.items():
         repo = (REPO_CACHE / repo_key(clone_url)).resolve()
         kept_repos.add(repo)
         if (repo / ".git").is_dir() and git_out(repo, "remote", "get-url", "origin") != clone_url:
@@ -621,42 +663,53 @@ def sync_mods() -> None:
             shutil.rmtree(repo, ignore_errors=True)
             print(f"cloning {clone_url}")
             run(["git", "clone", "--quiet", "--depth=1", clone_url, str(repo)])
-        else:
-            run(["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "--prune", "origin"])
-        ref_sha = None
-        subdir = ""
-        if subpath:
-            _, subdir, ref_sha = resolve_tree(repo, url, subpath)
-        if ref_sha:
-            tip = ref_sha
-        else:
-            tip = git_out(repo, "rev-parse", "origin/HEAD")
-            if not tip:
-                raise SystemExit(f"mods.def: {url}: the clone has no origin/HEAD")
-        run(["git", "-C", str(repo), "checkout", "--quiet", "--detach", tip])
-        manifests = [
-            path
-            for path in repo.rglob("sunrise-mod.toml")
-            if not any(
-                part == "target" or part.startswith(".")
-                for part in path.relative_to(repo).parts
-            )
-        ]
-        if len(manifests) != 1:
-            raise SystemExit(
-                f"mods.def: {url}: expected exactly one sunrise-mod.toml, "
-                f"found {len(manifests)}"
-            )
-        mod_src = manifests[0].parent
-        if subdir and not mod_src.resolve().is_relative_to((repo / subdir).resolve()):
-            raise SystemExit(
-                f"mods.def: {url}: the mod is {mod_src.relative_to(repo).as_posix()}, "
-                f"not below {subdir}"
-            )
-        dest = (MODS_CACHE / mod_dir(clone_url, subdir)).resolve()
-        kept_mods.add(dest)
-        copy_mod(mod_src, dest)
-        print(f"mod source: {dest.relative_to(MODS_CACHE)} <- {url} at {tip[:12]}")
+        remote = None
+        fetched: set[str] = set()
+        for url in urls:
+            _, subpath = split_repo_url(url)
+            if not subpath:
+                if remote is None:
+                    remote = remote_tree(clone_url)
+                tip, subdir, ref = remote[0], "", remote[1]
+                if not tip:
+                    raise SystemExit(f"mods.def: {clone_url}: it has no HEAD")
+            else:
+                first = subpath.split("/", 1)[0]
+                if SHA.fullmatch(first):
+                    tip, subdir, ref = first, subpath[len(first):].strip("/"), None
+                else:
+                    if remote is None:
+                        remote = remote_tree(clone_url)
+                    tip, subdir, ref = tree_target(url, subpath, remote)
+            if not has_commit(repo, tip):
+                source = ref or tip
+                if source not in fetched:
+                    print(f"fetching {source} for {clone_url}")
+                    run(["git", "-C", str(repo), "fetch", "--quiet", "--depth=1", "origin", source])
+                    fetched.add(source)
+                if not has_commit(repo, tip):
+                    raise SystemExit(f"mods.def: {url}: cannot fetch {source}")
+            if git_out(repo, "rev-parse", "HEAD") != tip:
+                run(["git", "-C", str(repo), "checkout", "--quiet", "--detach", tip])
+            scope = repo / subdir if subdir else repo
+            manifests = [
+                path
+                for path in scope.rglob("sunrise-mod.toml")
+                if not any(
+                    part == "target" or part.startswith(".")
+                    for part in path.relative_to(scope).parts
+                )
+            ]
+            if len(manifests) != 1:
+                raise SystemExit(
+                    f"mods.def: {url}: expected exactly one sunrise-mod.toml, "
+                    f"found {len(manifests)}"
+                )
+            mod_src = manifests[0].parent
+            dest = (MODS_CACHE / mod_dir(clone_url, subdir)).resolve()
+            kept_mods.add(dest)
+            copy_mod(mod_src, dest)
+            print(f"mod source: {dest.relative_to(MODS_CACHE)} <- {url} at {tip[:12]}")
     for repo in sorted(REPO_CACHE.iterdir()):
         if repo.is_dir() and repo.resolve() not in kept_repos:
             remove_tree(repo)

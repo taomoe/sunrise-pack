@@ -70,7 +70,7 @@ No full game source copy is made at any point.
 Modrinth and survives between builds: a jar fetched once is not fetched again.
 `pack/cache/repos` holds the shallow clones of the repositories `mods/mods.def`
 links, `pack/cache/mods` the one mod copied out of each; both are updated on
-every build and kept between builds. `pack/cache/mixins`, `mixin-applied` and
+every build and kept between builds (only commits the cache lacks are fetched). `pack/cache/mixins`, `mixin-applied` and
 `mixin-workspace` are generated from the mods and the source on every build, so
 they are deleted once the build ends.
 
@@ -177,14 +177,15 @@ any depth:
   https://github.com/arismoko/sunrise-ports/tree/sunrise/armorhud
   ```
 
-  One link is one mod: the repository must hold exactly one
-  `sunrise-mod.toml` (it may sit at any depth, e.g. in a subfolder), and a
-  checkout with zero or several of them fails the build. Only that mod's folder
-  is copied below `pack/cache/mods/<path>`, where `path` is the folder in the
-  tree URL (or the repository name when the URL names no folder); a path with
-  an `_android` folder keeps the mod out of the PC build. The clones survive
-  between builds, are updated on every build, and a line that is removed drops
-  its clone and its mod on the next build.
+  One link is one mod: the scope the link names (the repository root, or the
+  folder after `/tree/<ref>`) must hold exactly one `sunrise-mod.toml`; a scope
+  with zero or several of them fails the build. Only that mod's folder is copied
+  below `pack/cache/mods/<path>`, where `path` is the folder in the tree URL (or
+  the repository name when the URL names no folder); a path with an `_android`
+  folder keeps the mod out of the PC build. Every link to the same repository
+  shares one shallow clone. A build reads the tips with `git ls-remote` and
+  `fetch`es only the commits the cache lacks, so a repeat build downloads
+  nothing; a line that is removed drops its clone and its mod on the next build.
 
 With an empty `mods/` the build still works, it just has no mods. Each mod's own
 licence applies to its sources.
